@@ -228,11 +228,12 @@ class _FakeLocalDatabase extends Fake implements LocalDatabase {
       _dedupeKeys.contains('$jornadaId|$dedupeKey');
 
   @override
-  Future<void> registerPending(IdcRecord record, String path) async {
+  Future<IdcRecord> registerPending(IdcRecord record, String path) async {
     if (!registeredIds.add(record.id)) {
       throw StateError('ID duplicado');
     }
     _dedupeKeys.add('${record.jornadaId}|${record.dedupeKey}');
+    return record;
   }
 
   @override

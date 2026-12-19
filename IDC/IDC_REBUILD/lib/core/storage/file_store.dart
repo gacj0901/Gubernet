@@ -70,6 +70,8 @@ class FileStore {
     String? seccion,
     String? municipio,
     String? referente,
+    Vinculo vinculo = Vinculo.simpatizante,
+    OrigenCaptura origenCaptura = OrigenCaptura.credencial,
   }) async {
     return _storageLock.synchronized(() async {
       final createdAt = DateTime.now();
@@ -124,6 +126,8 @@ class FileStore {
         filename: fileName,
         dedupeKey: dedupe,
         createdAt: createdAt,
+        vinculo: vinculo,
+        origenCaptura: origenCaptura,
         curp: curp,
         claveElector: claveElector,
         sourceImageFilename: sourceImageFilename,

@@ -4,12 +4,14 @@ import 'package:flutter/material.dart';
 
 import 'core/config/app_config.dart';
 import 'core/models/idc_record.dart';
-import 'core/ocr/ocr_field_parser.dart';
+import 'core/pipeline/capture_pipeline.dart';
 import 'core/storage/file_store.dart';
 import 'core/storage/local_database.dart';
 import 'core/storage/storage_layout.dart';
 import 'core/sync/sync_service.dart';
 import 'features/capture/camera_capture_page.dart';
+import 'features/preview/preview_app.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const _idcBackground = Color(0xFFE3DCDC);
 const _idcButton = Color(0xFFFF5F42);
@@ -18,16 +20,41 @@ const _idcText = Color(0xFF263238);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  const previewMode = bool.fromEnvironment('IDC_PREVIEW');
+  if (previewMode) {
+    sqfliteFfiInit();
+    final temporaryRoot = await Directory.systemTemp.createTemp('idc-preview-');
+    final layout = await StorageLayout.initializePreview(temporaryRoot);
+    final database = await LocalDatabase.open(
+      databasePath:
+          '${temporaryRoot.path}${Platform.pathSeparator}preview.sqlite',
+      factory: databaseFactoryFfi,
+    );
+    final syntheticImagePath = await createSyntheticPreviewFile(layout.root);
+    runApp(
+      PreviewIdcApp(
+        store: FileStore(layout, database),
+        syntheticImagePath: syntheticImagePath,
+      ),
+    );
+    return;
+  }
   final layout = await StorageLayout.initialize();
   final database = await LocalDatabase.open();
   runApp(IdcApp(FileStore(layout, database), const ConfigStore()));
 }
 
 class IdcApp extends StatelessWidget {
-  const IdcApp(this.store, this.configStore, {super.key});
+  const IdcApp(
+    this.store,
+    this.configStore, {
+    this.parserCampos = const OcrFieldParserAdapter(),
+    super.key,
+  });
 
   final FileStore store;
   final ConfigStore configStore;
+  final IParserCampos parserCampos;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -76,15 +103,26 @@ class IdcApp extends StatelessWidget {
             foregroundColor: Colors.white,
           ),
         ),
-        home: CaptureStub(store, configStore),
+        home: CaptureStub(
+          store,
+          configStore,
+          parserCampos: parserCampos,
+        ),
       );
 }
 
 class CaptureStub extends StatefulWidget {
-  const CaptureStub(this.store, this.configStore, {this.sync, super.key});
+  const CaptureStub(
+    this.store,
+    this.configStore, {
+    this.parserCampos = const OcrFieldParserAdapter(),
+    this.sync,
+    super.key,
+  });
 
   final FileStore store;
   final ConfigStore configStore;
+  final IParserCampos parserCampos;
   final SyncPort? sync;
 
   @override
@@ -370,7 +408,9 @@ class _CaptureStubState extends State<CaptureStub> {
       MaterialPageRoute(builder: (_) => const CameraCapturePage()),
     );
     if (!mounted || draft == null) return;
-    final parsed = OcrFieldParser.parse(draft.ocrText);
+    final parsed = widget.parserCampos
+        .parse(OcrRecognition.unscoredText(draft.ocrText))
+        .values;
     var filledFields = 0;
     void fillIfBlank(TextEditingController controller, String? value) {
       final candidate = value?.trim();

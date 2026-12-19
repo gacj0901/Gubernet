@@ -308,6 +308,8 @@ class _FakeFileStore extends Fake implements FileStore {
     String? seccion,
     String? municipio,
     String? referente,
+    Vinculo vinculo = Vinculo.simpatizante,
+    OrigenCaptura origenCaptura = OrigenCaptura.credencial,
   }) {
     createCalls++;
     return createResponse?.future ?? Future.value(_record());

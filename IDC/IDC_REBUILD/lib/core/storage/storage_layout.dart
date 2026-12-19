@@ -21,10 +21,25 @@ class StorageLayout {
   static Future<StorageLayout> initialize() async {
     final base = await getApplicationSupportDirectory();
     final layout = StorageLayout._(Directory('${base.path}/IDC'));
+    await _createOperationalDirectories(layout);
+    return layout;
+  }
+
+  /// Creates an isolated layout below a caller-owned temporary directory.
+  /// Preview data never reuses or reads the production application store.
+  static Future<StorageLayout> initializePreview(
+      Directory temporaryRoot) async {
+    final layout = StorageLayout._(Directory('${temporaryRoot.path}/IDC'));
+    await _createOperationalDirectories(layout);
+    return layout;
+  }
+
+  static Future<void> _createOperationalDirectories(
+    StorageLayout layout,
+  ) async {
     await layout.root.create(recursive: true);
     await layout.pending.create(recursive: true);
     await layout.sent.create(recursive: true);
-    return layout;
   }
 
   Directory sentCut(String name) => Directory('${sent.path}/$name');
