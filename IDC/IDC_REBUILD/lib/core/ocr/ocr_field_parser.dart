@@ -12,6 +12,9 @@ class OcrFieldParserResult {
     this.cp,
     this.seccion,
     this.municipio,
+    this.telefono,
+    this.estadoNacimiento,
+    this.derivedFields = const <String>{},
   });
 
   final String? nombre;
@@ -26,6 +29,17 @@ class OcrFieldParserResult {
   final String? cp;
   final String? seccion;
   final String? municipio;
+  final String? telefono;
+
+  /// Derivado de la CURP (atenuado): confirmable por el operador, nunca
+  /// capturado a mano por defecto.
+  final String? estadoNacimiento;
+
+  /// Claves de campos derivados de la CURP o de un catálogo (fecha y estado
+  /// de nacimiento): atenuados, no cuentan como valores capturados.
+  final Set<String> derivedFields;
+
+  static const derivedFieldKeys = <String>{'fechaNacimiento', 'estadoNacimiento'};
 }
 
 class OcrFieldParser {
@@ -57,9 +71,14 @@ class OcrFieldParser {
       _electorPattern,
     );
 
-    final birthDate = _dateAfterLabel(lines) ??
-        _dateInText(normalized) ??
-        _birthDateFromCurp(curp);
+    final readBirthDate = _dateAfterLabel(lines) ?? _dateInText(normalized);
+    final birthDate = readBirthDate ?? _birthDateFromCurp(curp);
+    final derived = <String>{};
+    if (readBirthDate == null && birthDate != null) {
+      derived.add('fechaNacimiento');
+    }
+    final estadoNacimiento = estadoNacimientoDesdeCurp(curp);
+    if (estadoNacimiento != null) derived.add('estadoNacimiento');
 
     final nameBlock = _readBlock(lines, RegExp(r'\bNOMBRE(?:S)?\b'));
     final splitName = _splitName(nameBlock);
@@ -110,6 +129,76 @@ class OcrFieldParser {
       seccion:
           _labeledValue(lines, RegExp(r'\bSECCION\b'), RegExp(r'[0-9]{1,4}')),
       municipio: municipio,
+      telefono: _labeledValue(
+        lines,
+        RegExp(r'\bTELEFONO\b'),
+        RegExp(r'[0-9]{7,15}'),
+      ),
+      estadoNacimiento: estadoNacimiento,
+      derivedFields: derived,
+    );
+  }
+
+  /// Claves de entidades federativas de la CURP (catálogo oficial de
+  /// claves de entidades, DOF/RENAPO): posiciones 12-13, más NE.
+  static const _entidadesFederativas = <String, String>{
+    'AS': 'AGUASCALIENTES',
+    'BC': 'BAJA CALIFORNIA',
+    'BS': 'BAJA CALIFORNIA SUR',
+    'CC': 'CAMPECHE',
+    'CL': 'COAHUILA',
+    'CM': 'COLIMA',
+    'CS': 'CHIAPAS',
+    'CH': 'CHIHUAHUA',
+    'DF': 'CIUDAD DE MÉXICO',
+    'DG': 'DURANGO',
+    'GT': 'GUANAJUATO',
+    'GR': 'GUERRERO',
+    'HG': 'HIDALGO',
+    'JC': 'JALISCO',
+    'MC': 'ESTADO DE MÉXICO',
+    'MN': 'MICHOACÁN',
+    'MS': 'MORELOS',
+    'NT': 'NAYARIT',
+    'NL': 'NUEVO LEÓN',
+    'OC': 'OAXACA',
+    'PL': 'PUEBLA',
+    'QT': 'QUERÉTARO',
+    'QR': 'QUINTANA ROO',
+    'SP': 'SAN LUIS POTOSÍ',
+    'SL': 'SINALOA',
+    'SR': 'SONORA',
+    'TC': 'TABASCO',
+    'TS': 'TAMAULIPAS',
+    'TL': 'TLAXCALA',
+    'VZ': 'VERACRUZ',
+    'YN': 'YUCATÁN',
+    'ZS': 'ZACATECAS',
+    'NE': 'NACIDO EN EL EXTRANJERO',
+  };
+
+  /// Estado de nacimiento derivado de la CURP (atenuado, confirmable).
+  /// Devuelve null si la CURP no trae una clave de entidad del catálogo:
+  /// nunca inventa un estado.
+  static String? estadoNacimientoDesdeCurp(String? curp) {
+    if (curp == null || curp.length != 18) return null;
+    final code = curp.substring(11, 13);
+    return _entidadesFederativas[code];
+  }
+
+  /// Fecha de nacimiento derivada de la CURP (atenuada, confirmable).
+  static DateTime? birthDateFromCurp(String? curp) => _birthDateFromCurp(curp);
+
+  /// Desglose de dirección por zonas (para el parser por zonas relativas).
+  static ({String? calle, String? numeroDomicilio, String? colonia,
+          String? cp, String? municipio}) addressFields(String address) {
+    final parsed = _parseAddress(address);
+    return (
+      calle: parsed.calle,
+      numeroDomicilio: parsed.numero,
+      colonia: parsed.colonia,
+      cp: parsed.cp,
+      municipio: parsed.municipio,
     );
   }
 
@@ -423,4 +512,25 @@ class _ParsedAddress {
   final String? colonia;
   final String? cp;
   final String? municipio;
+}
+
+/// Alfabeto oficial de la CURP (0-9, A-Z con la Ñ insertada tras la N).
+const String curpAlphabet = '0123456789ABCDEFGHIJKLMNÑOPQRSTUVWXYZ';
+
+/// Dígito verificador de la CURP: los primeros 17 caracteres se ponderan
+/// con pesos 18..2 (posición 1 = peso 18, posición 17 = peso 2), se suma,
+/// y el verificador es (10 - (suma % 10)) % 10. Devuelve false si la clave
+/// no tiene 18 caracteres o trae símbolos fuera del alfabeto: nunca se
+/// inventa un dígito.
+bool curpCheckDigitValid(String curp) {
+  final normalized = curp.toUpperCase();
+  if (normalized.length != 18) return false;
+  var sum = 0;
+  for (var i = 0; i < 17; i++) {
+    final value = curpAlphabet.indexOf(normalized[i]);
+    if (value < 0) return false;
+    sum += value * (18 - i);
+  }
+  final expected = (10 - (sum % 10)) % 10;
+  return int.tryParse(normalized[17]) == expected;
 }

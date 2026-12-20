@@ -1,12 +1,24 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+
+import '../../core/batch/batch_excel_backup.dart';
+import '../../core/batch/batch_mapper.dart';
+import '../../core/ocr/ocr_field_parser.dart';
+import '../../core/ocr/ocr_service.dart';
+import '../form/credential_form_page.dart';
+import '../form/form_save_plan.dart';
 import 'package:image/image.dart' as img;
 
 import '../../core/models/idc_record.dart';
+import '../../core/pipeline/capture_pipeline.dart';
+import '../../core/pipeline/luminance_margin_detector.dart';
+import '../../core/pipeline/perspective_rectifier.dart';
 import '../../core/storage/file_store.dart';
-import '../capture/credential_crop_review_page.dart';
+import '../capture/digitalization_preview.dart';
 
 abstract interface class PreviewImagePicker {
   Future<String?> pickOne();
@@ -71,13 +83,35 @@ class PreviewIdcApp extends StatelessWidget {
   const PreviewIdcApp({
     required this.store,
     required this.syntheticImagePath,
+    required this.syncConfigured,
     this.imagePicker = const FileSelectorPreviewImagePicker(),
+    this.ports = const <SentAckIndex>[],
+    this.excelBackupDirectory,
+    this.ocrEngine,
     super.key,
   });
 
   final FileStore store;
   final String syntheticImagePath;
   final PreviewImagePicker imagePicker;
+
+  /// T09b2a: palomita de sincronización solo si hay puerto configurado.
+  final bool syncConfigured;
+
+  /// T09b2a4: puertos configurados como índices de acuses. Sin puertos
+  /// (lista vacía) la pestaña Lote conserva el camino heredado
+  /// `syncConfigured`/`sent_cut_path` y no muestra selector.
+  final List<SentAckIndex> ports;
+
+  /// T09b2a6: directorio del respaldo Excel en el teléfono. Nulo (defecto)
+  /// = hermano del almacenamiento (`layout.root.parent`): el respaldo
+  /// nunca vive dentro de la raíz protegida del lote.
+  final Directory? excelBackupDirectory;
+
+  /// T09b2b: motor OCR del pipeline de captura (preview). Nulo (defecto) =
+  /// [`OcrServicePreviewEngine`] sobre ML Kit/Tesseract; las pruebas
+  /// inyectan un motor sintético determinista.
+  final IOcrEngine? ocrEngine;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -101,7 +135,11 @@ class PreviewIdcApp extends StatelessWidget {
         home: _PreviewHomePage(
           store: store,
           syntheticImagePath: syntheticImagePath,
+          syncConfigured: syncConfigured,
           imagePicker: imagePicker,
+          ports: ports,
+          excelBackupDirectory: excelBackupDirectory,
+          ocrEngine: ocrEngine,
         ),
       );
 }
@@ -110,12 +148,27 @@ class _PreviewHomePage extends StatefulWidget {
   const _PreviewHomePage({
     required this.store,
     required this.syntheticImagePath,
+    required this.syncConfigured,
     required this.imagePicker,
+    this.ports = const <SentAckIndex>[],
+    this.excelBackupDirectory,
+    this.ocrEngine,
   });
 
   final FileStore store;
   final String syntheticImagePath;
+  final bool syncConfigured;
   final PreviewImagePicker imagePicker;
+
+  /// T09b2a4: puertos configurados; vacío = camino heredado.
+  final List<SentAckIndex> ports;
+
+  /// T09b2a6: directorio del respaldo Excel; nulo = hermano del
+  /// almacenamiento (`store.layout.root.parent`).
+  final Directory? excelBackupDirectory;
+
+  /// T09b2b: motor OCR del pipeline de captura; nulo = [`OcrService`].
+  final IOcrEngine? ocrEngine;
 
   @override
   State<_PreviewHomePage> createState() => _PreviewHomePageState();
@@ -126,28 +179,115 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
   bool _busy = false;
   String? _message;
   List<String> _galleryPaths = const [];
-  late Future<List<IdcRecord>> _recordsFuture;
+
+  // T09b2a7: selección múltiple de la galería, en el orden de toque.
+  // El orden guardado es el orden en que Escanear(n) entra al pipeline:
+  // cada imagen se abre igual que una foto tomada en la app.
+  List<String> _gallerySelection = const [];
+  // T09b2a7: naranja provisional de la rejilla (filo y orden); la paleta
+  // definitiva contra acero azulado/#FF4D00 sigue como deuda anotada.
+  static const Color _galleryOrderColor = Color(0xFFFF6D00);
+  Future<List<BatchEntry>>? _batchFuture;
+  BatchFilter _batchFilter = BatchFilter.interno;
+
+  // T09b2a4: puerto seleccionado; null = camino heredado sin puertos.
+  SentAckIndex? _selectedPort;
+
+  SentAckIndex? get _activePort {
+    final selected = _selectedPort;
+    if (selected != null) return selected;
+    return widget.ports.isEmpty ? null : widget.ports.first;
+  }
+
+  // T09b2a6: error del último intento de respaldo, visible en el lote.
+  // El guardado local nunca depende del Excel: si escribir falla, el
+  // registro queda guardado, este mensaje lo marca y el siguiente
+  // guardado (o cambio de puerto) reintenta la regeneración.
+  String? _excelError;
+
+  /// Destino del respaldo: un archivo por puerto en el teléfono.
+  File _excelDestination(SentAckIndex? port) {
+    final directory =
+        widget.excelBackupDirectory ?? widget.store.layout.root.parent;
+    final name =
+        port == null ? 'respaldo_local.xlsx' : 'respaldo_${port.portId}.xlsx';
+    return File('${directory.path}/$name');
+  }
+
+  /// Regenera el respaldo completo desde el lote, atómicamente, contra
+  /// [port] (o el puerto activo). Regenerar entero es idempotente: nunca
+  /// duplica filas ni deja celdas viejas. Devuelve `true` si escribió.
+  Future<bool> _regenerateExcel([SentAckIndex? requestedPort]) async {
+    final port = requestedPort ?? _activePort;
+    try {
+      final entries = await widget.store.readBatch();
+      await BatchExcelBackupWriter.writeTo(
+        rows: BatchExcelRows.fromEntries(entries, port: port),
+        destination: _excelDestination(port),
+        protectedRoot: widget.store.layout.root,
+      );
+      if (mounted) setState(() => _excelError = null);
+      return true;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _excelError =
+              'El registro se guardó, pero el respaldo Excel no se actualizó. '
+              'Se reintentará en el siguiente guardado.';
+        });
+      }
+      return false;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _recordsFuture = _loadRecords();
+    _batchFuture = widget.store.readBatch();
   }
 
-  Future<List<IdcRecord>> _loadRecords() async {
-    final items = await widget.store.listPending();
-    final records = <IdcRecord>[];
-    for (final item in items) {
-      if (item is File) {
-        records.add(await widget.store.readPendingRecord(item.path));
-      }
+  Future<void> _refreshBatch() async {
+    final future = widget.store.readBatch();
+    setState(() {
+      _batchFuture = future;
+    });
+    await future;
+  }
+
+  Future<void> _refreshBatchForCaptureSave() async {
+    final future = widget.store.readBatch();
+    if (mounted) {
+      setState(() {
+        _batchFuture = future;
+      });
     }
-    return records;
+    await future;
   }
 
-  Future<void> _refreshRecords() async {
-    setState(() => _recordsFuture = _loadRecords());
-    await _recordsFuture;
+  Future<void> _openBatchEntry(BatchEntry entry) async {
+    final record = entry.record;
+    final plan = FormSavePlan.fromRecord(record);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CredentialFormPage(
+          plan: plan,
+          existingRecord: record,
+          onSaveEdited: (edited) async {
+            if (entry.status == SyncStatus.sent) {
+              await widget.store.saveEditedSentRecord(edited);
+            } else {
+              await widget.store.saveEditedRecord(edited);
+            }
+            // T09b2a6: tras la edición guardada, el respaldo del puerto
+            // activo se regenera desde el lote. Si falla, el registro
+            // ya quedó guardado y el error se marca sin perderlo.
+            await _regenerateExcel();
+          },
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _refreshBatch();
   }
 
   Future<void> _pickSingle(OrigenCaptura origin) async {
@@ -170,11 +310,35 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
       if (!mounted || paths.isEmpty) return;
       setState(() {
         _galleryPaths = List.unmodifiable(paths);
+        // T09b2a7: una selección nueva vuelve a empezar sin marcas.
+        _gallerySelection = const [];
         _tabIndex = 1;
         _message = '${paths.length} imagen(es) listas para revisar.';
       });
     } catch (_) {
       if (mounted) setState(() => _message = 'No se pudo abrir la galería.');
+    }
+  }
+
+  // T09b2a7: alterna la marca de selección manteniendo el orden de toque.
+  void _toggleGallerySelection(String path) {
+    setState(() {
+      _gallerySelection = _gallerySelection.contains(path)
+          ? List.unmodifiable(_gallerySelection.where((item) => item != path))
+          : List.unmodifiable([..._gallerySelection, path]);
+    });
+  }
+
+  // T09b2a7: la selección entra en orden al mismo pipeline de captura que
+  // una foto tomada en la app: cada imagen se abre en la revisión
+  // digitalizada y, si se acepta, llega a su ficha. Se procesa una a una,
+  // en el orden marcado; la revisión y el formulario de cada imagen
+  // fueron a la primera (y el respaldo de a6 se regenera al guardar).
+  Future<void> _scanGallerySelection() async {
+    if (_busy || _gallerySelection.isEmpty) return;
+    final paths = List.unmodifiable(_gallerySelection);
+    for (final path in paths) {
+      await _openImage(path, origin: OrigenCaptura.galeria);
     }
   }
 
@@ -186,7 +350,7 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final draft = await Navigator.of(context).push<PreviewDraft>(
+      final accepted = await Navigator.of(context).push<CapturePreview>(
         MaterialPageRoute(
           builder: (_) => PreviewReviewPage(
             sourcePath: path,
@@ -195,22 +359,187 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
           ),
         ),
       );
-      if (!mounted || draft == null) return;
-      final saved = await Navigator.of(context).push<IdcRecord>(
-        MaterialPageRoute(
-          builder: (_) => PreviewFormPage(store: widget.store, draft: draft),
-        ),
+      if (!mounted || accepted == null) return;
+      await _openCaptureForm(
+        accepted,
+        origin: origin,
+        synthetic: synthetic,
+        sourcePath: path,
       );
-      if (!mounted || saved == null) return;
-      await _refreshRecords();
-      setState(() {
-        _tabIndex = 2;
-        _message =
-            'Ficha guardada solo en la base temporal. Envío desactivado.';
-      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  // T09b2b: preview aceptada → prepareDraft → FormSavePlan.fromDraft →
+  // CredentialFormPage → Guardar local… El formulario cerrado decide las
+  // señales/estado; aquí solo se cablea el OCR del pipeline y la
+  // persistencia del borrador por el camino ya probado de edición
+  // (createPending + saveEditedRecord), que deja el registro en el lote
+  // Interno con su puntito y dispara el respaldo Excel de a6 sin tocar
+  // núcleo, selector ni galería. Sin botón de envío en esta etapa.
+  Future<void> _openCaptureForm(
+    CapturePreview preview, {
+    required OrigenCaptura origin,
+    required bool synthetic,
+    required String sourcePath,
+  }) async {
+    late final CaptureRecordDraft draft;
+    try {
+      final pipeline = CapturePipeline(
+        detector: LuminanceMarginDetector(),
+        rectifier: const PerspectiveRectifier(),
+        ocr: widget.ocrEngine ?? OcrServicePreviewEngine(),
+        parser: const OcrFieldParserAdapter(),
+        validator: const ContractCaptureValidator(),
+        repository: _PreviewDraftRepository(widget.store),
+      );
+      draft = await pipeline.prepareDraft(
+        preview,
+        context: CaptureContext(
+          jornadaId: 'PREVIEW_TEMPORAL',
+          municipioInegi: '00000',
+          origenCaptura: origin,
+        ),
+      );
+    } on StateError catch (e) {
+      if (!mounted) return;
+      setState(() => _message = '$e');
+      return;
+    }
+    if (!mounted) return;
+
+    final plan = FormSavePlan.fromDraft(
+      values: _draftValues(draft.fields.values),
+      confidenceByField: draft.fields.confidenceByField,
+      derivedFields: draft.fields.derivedFields,
+      validationEstado: draft.validation.estado,
+      validationMotivos: draft.validation.motivosRevision,
+    );
+
+    final previewDir = await Directory.systemTemp.createTemp('idc_t09b2b_');
+    final digitalizedPath = '${previewDir.path}/digitalizada.png';
+    await File(digitalizedPath).writeAsBytes(
+      preview.previewImage,
+      flush: true,
+    );
+    if (!mounted) return;
+
+    var savedRecord = false;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CredentialFormPage(
+          plan: plan,
+          draft: draft,
+          originalImagePath: sourcePath,
+          digitalizedImagePath: digitalizedPath,
+          onSaveDraft: (planDecision, edited) async {
+            savedRecord = true;
+            await _saveCaptureDraft(
+              draft,
+              planDecision,
+              edited,
+              origin: origin,
+            );
+            // Falla real demostrada por T09b2b: el formulario no hace pop
+            // tras Guardar local, así que el respaldo debe regenerarse
+            // aquí, dentro del guardado, y no solo tras cerrar la ruta.
+            await _refreshBatchForCaptureSave();
+            await _regenerateExcel();
+          },
+        ),
+      ),
+    );
+    if (!mounted || !savedRecord) return;
+    await _refreshBatch();
+    // T09b2a6: tras el Guardar local, el respaldo se regenera desde el
+    // lote. Un fallo aquí no pierde el registro recién creado.
+    await _regenerateExcel();
+    if (!mounted) return;
+    setState(() {
+      _tabIndex = 2;
+      _message = 'Ficha guardada. Envío desactivado.';
+    });
+  }
+
+  Map<String, String> _draftValues(OcrFieldParserResult values) =>
+      <String, String>{
+        'nombre': values.nombre ?? '',
+        'paterno': values.paterno ?? '',
+        'materno': values.materno ?? '',
+        'curp': values.curp ?? '',
+        'claveElector': values.claveElector ?? '',
+        'fechaNacimiento': values.birthDate == null
+            ? ''
+            : '${values.birthDate!.year.toString().padLeft(4, '0')}-'
+                '${values.birthDate!.month.toString().padLeft(2, '0')}-'
+                '${values.birthDate!.day.toString().padLeft(2, '0')}',
+        'estadoNacimiento': values.estadoNacimiento ?? '',
+        'calle': values.calle ?? '',
+        'numeroDomicilio': values.numeroDomicilio ?? '',
+        'colonia': values.colonia ?? '',
+        'cp': values.cp ?? '',
+        'municipio': values.municipio ?? '',
+        'seccion': values.seccion ?? '',
+        'telefono': values.telefono ?? '',
+        'referente': '',
+      };
+
+  Future<void> _saveCaptureDraft(
+    CaptureRecordDraft draft,
+    FormSaveDecision plan,
+    Map<String, String> editedValues, {
+    required OrigenCaptura origin,
+  }) async {
+    final values = draft.fields.values;
+    String text(String key, String? fallback) =>
+        (editedValues[key] ?? fallback ?? '').trim();
+    String? nullableText(String key, String? fallback) {
+      final value = text(key, fallback);
+      return value.isEmpty ? null : value;
+    }
+
+    DateTime birthDate() {
+      final parsed = DateTime.tryParse(text('fechaNacimiento', null));
+      if (parsed != null) return parsed;
+      return values.birthDate ?? DateTime(1900);
+    }
+
+    Vinculo vinculo() {
+      final raw = (editedValues['vinculo'] ?? '').trim().toLowerCase();
+      for (final item in Vinculo.values) {
+        if (item.name == raw) return item;
+      }
+      return Vinculo.simpatizante;
+    }
+
+    final created = await widget.store.createPending(
+      jornadaId: draft.context.jornadaId,
+      nombre: text('nombre', values.nombre),
+      paterno: text('paterno', values.paterno),
+      materno: text('materno', values.materno),
+      fechaNacimiento: birthDate(),
+      municipioInegi: draft.context.municipioInegi,
+      curp: nullableText('curp', values.curp),
+      claveElector: nullableText('claveElector', values.claveElector),
+      numeroTelefonico: nullableText('telefono', values.telefono),
+      calle: nullableText('calle', values.calle),
+      numeroDomicilio: nullableText('numeroDomicilio', values.numeroDomicilio),
+      colonia: nullableText('colonia', values.colonia),
+      cp: nullableText('cp', values.cp),
+      seccion: nullableText('seccion', values.seccion),
+      municipio: nullableText('municipio', values.municipio),
+      referente: nullableText('referente', null),
+      vinculo: vinculo(),
+      origenCaptura: origin,
+    );
+
+    final edited = FormSavePlan.applyToRecord(
+      created,
+      editedValues,
+      plan,
+    );
+    await widget.store.saveEditedRecord(edited);
   }
 
   Widget _captureTab() => ListView(
@@ -285,68 +614,240 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
         ],
       );
 
-  Widget _galleryTab() => ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const _PreviewStatusBanner(),
-          const SizedBox(height: 16),
-          Text('Galería · ${_galleryPaths.length} seleccionada(s)',
-              style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _pickGallery,
-            icon: const Icon(Icons.add_photo_alternate_outlined),
-            label: const Text('Seleccionar imágenes'),
-          ),
-          if (_galleryPaths.isEmpty)
-            const Card(
-              child: ListTile(
-                leading: Icon(Icons.photo_library_outlined),
-                title: Text('Sin imágenes seleccionadas'),
-              ),
-            ),
-          ...List.generate(_galleryPaths.length, (index) {
-            final path = _galleryPaths[index];
-            return Card(
-              child: ListTile(
-                leading: SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Image.file(File(path), fit: BoxFit.cover),
+  Widget _galleryTab() {
+    final selectionCount = _gallerySelection.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const _PreviewStatusBanner(),
+              const SizedBox(height: 12),
+              // Contador en mono arriba de la rejilla.
+              Text(
+                'GALERÍA ${_galleryPaths.length} · $selectionCount MARCADAS',
+                key: const ValueKey('gallery-count'),
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 13,
+                  letterSpacing: 0.4,
                 ),
-                title: Text('Imagen ${index + 1}'),
-                subtitle: Text('Orden ${index + 1} · tocar para revisar'),
-                onTap: _busy
-                    ? null
-                    : () => _openImage(path, origin: OrigenCaptura.galeria),
               ),
-            );
-          }),
-        ],
-      );
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _pickGallery,
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+                label: const Text('Seleccionar imágenes'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: _galleryPaths.isEmpty
+              ? const Center(
+                  child: Card(
+                    margin: EdgeInsets.all(16),
+                    child: ListTile(
+                      leading: Icon(Icons.photo_library_outlined),
+                      title: Text('Sin imágenes seleccionadas'),
+                    ),
+                  ),
+                )
+              : GridView.builder(
+                  key: const ValueKey('gallery-grid'),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                  ),
+                  itemCount: _galleryPaths.length,
+                  itemBuilder: (context, index) {
+                    final path = _galleryPaths[index];
+                    final order = _gallerySelection.indexOf(path);
+                    final selected = order >= 0;
+                    return GestureDetector(
+                      key: ValueKey('gallery-item-$index'),
+                      onTap: _busy ? null : () => _toggleGallerySelection(path),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: selected
+                                ? _galleryOrderColor
+                                : Colors.transparent,
+                            width: 3,
+                          ),
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.file(File(path), fit: BoxFit.cover),
+                              if (selected)
+                                Positioned(
+                                  top: 4,
+                                  left: 4,
+                                  child: Container(
+                                    key: ValueKey('gallery-order-$index'),
+                                    width: 22,
+                                    height: 22,
+                                    alignment: Alignment.center,
+                                    decoration: const BoxDecoration(
+                                      color: _galleryOrderColor,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Text(
+                                      '${order + 1}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+        // Módulo Volver / Escanear(n), apagado sin selección.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const ValueKey('gallery-back'),
+                  onPressed: _busy ? null : () => setState(() => _tabIndex = 0),
+                  icon: const Icon(Icons.arrow_back),
+                  label: const Text('Volver'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.icon(
+                  key: const ValueKey('gallery-scan'),
+                  onPressed: (_busy || selectionCount == 0)
+                      ? null
+                      : _scanGallerySelection,
+                  icon: const Icon(Icons.document_scanner_outlined),
+                  label: Text('Escanear ($selectionCount)'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 
-  Widget _batchTab() => FutureBuilder<List<IdcRecord>>(
-        future: _recordsFuture,
+  Widget _batchTab() => FutureBuilder<List<BatchEntry>>(
+        future: _batchFuture,
         builder: (context, snapshot) {
-          final records = snapshot.data ?? const <IdcRecord>[];
-          final ready = records
-              .where((item) => item.estado == EstadoRegistro.listo)
+          final entries = snapshot.data ?? const <BatchEntry>[];
+          // T09b2a4: con puertos, filtro y conteo se releen contra el
+          // índice seleccionado (Enviados = verde en ese puerto;
+          // Interno = el resto). Sin puertos, camino heredado por status.
+          final activePort = _activePort;
+          final visible = activePort == null
+              ? BatchMapper.applyFilter(entries, _batchFilter)
+              : BatchMapper.applyFilterForPort(
+                  entries,
+                  _batchFilter,
+                  activePort,
+                );
+          final ready = entries
+              .where((item) => item.record.estado == EstadoRegistro.listo)
               .length;
-          final review = records
-              .where((item) => item.estado == EstadoRegistro.revisar)
+          final review = entries
+              .where((item) => item.record.estado == EstadoRegistro.revisar)
               .length;
-          final pending = records
-              .where((item) => item.estado == EstadoRegistro.pendiente)
+          final pending = entries
+              .where((item) => item.record.estado == EstadoRegistro.pendiente)
               .length;
+          final counts = activePort == null
+              ? BatchMapper.counts(entries)
+              : BatchMapper.countsForPort(entries, activePort);
           return RefreshIndicator(
-            onRefresh: _refreshRecords,
+            onRefresh: _refreshBatch,
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
                 const _PreviewStatusBanner(),
                 const SizedBox(height: 16),
-                Text('Lote temporal · ${records.length} registro(s)',
+                Text('Lote temporal · ${entries.length} registro(s)',
                     style: Theme.of(context).textTheme.titleLarge),
+                if (widget.ports.isNotEmpty && activePort != null) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<SentAckIndex>(
+                    key: const ValueKey('batch-port-selector'),
+                    initialValue: activePort,
+                    decoration: const InputDecoration(
+                      labelText: 'Puerto',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: widget.ports
+                        .map(
+                          (port) => DropdownMenuItem<SentAckIndex>(
+                            value: port,
+                            child: Text(port.displayLabel),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (port) {
+                      if (port == null) return;
+                      setState(() => _selectedPort = port);
+                      // T09b2a6: cambiar de puerto regenera el archivo de
+                      // ese puerto (con su propio estado de envío).
+                      unawaited(_regenerateExcel(port));
+                    },
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Text(
+                    'Internos ${counts.internos} · Enviados ${counts.enviados}',
+                    key: const ValueKey('batch-counts'),
+                    style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 8),
+                // T09b2a6: fallo del último respaldo (el registro quedó
+                // guardado; el siguiente guardado reintenta).
+                if (_excelError != null)
+                  Card(
+                    child: ListTile(
+                      key: const ValueKey('batch-excel-error'),
+                      leading: const Icon(Icons.warning_amber_outlined),
+                      title: const Text('Respaldo Excel sin actualizar'),
+                      subtitle: Text(_excelError!),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                SegmentedButton<BatchFilter>(
+                  segments: const [
+                    ButtonSegment(
+                      value: BatchFilter.interno,
+                      label: Text('Interno'),
+                    ),
+                    ButtonSegment(
+                      value: BatchFilter.enviados,
+                      label: Text('Enviados'),
+                    ),
+                  ],
+                  selected: {_batchFilter},
+                  onSelectionChanged: (selection) {
+                    setState(() => _batchFilter = selection.first);
+                  },
+                ),
                 const SizedBox(height: 8),
                 Card(
                   child: ListTile(
@@ -362,30 +863,48 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
                 if (snapshot.hasError)
                   const ListTile(
                       title: Text('No se pudo cargar el lote temporal.')),
-                if (records.isEmpty)
+                if (visible.isEmpty &&
+                    snapshot.connectionState != ConnectionState.waiting)
                   const Card(
                     child: ListTile(
                       leading: Icon(Icons.inbox_outlined),
                       title: Text('El lote está vacío.'),
                     ),
                   ),
-                ...List.generate(records.length, (index) {
-                  final record = records[index];
+                ...List.generate(visible.length, (index) {
+                  final entry = visible[index];
+                  final record = entry.record;
                   return Card(
                     child: ListTile(
-                      leading: Icon(_statusIcon(record.estado)),
-                      title:
-                          Text('Registro ${index + 1} · ${record.estado.code}'),
+                      leading: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _BatchDotIndicator(dot: entry.dot),
+                          const SizedBox(width: 6),
+                          _BatchSyncCheckIndicator(
+                            check: activePort == null
+                                ? entry.syncCheck(
+                                    syncConfigured: widget.syncConfigured,
+                                  )
+                                : entry.syncCheckForPort(activePort),
+                          ),
+                        ],
+                      ),
+                      title: Text(
+                        'Registro ${index + 1} · ${record.estado.code} · ${entry.status.name}',
+                        key: ValueKey('batch-entry-title-${record.id}'),
+                      ),
                       subtitle: Text(record.motivosRevision.isEmpty
                           ? 'Sin motivos de revisión registrados.'
                           : record.motivosRevision
                               .map((item) => item.code)
                               .join(', ')),
+                      onTap: () => _openBatchEntry(entry),
                     ),
                   );
                 }),
                 const SizedBox(height: 8),
-                const Card(
+                Card(
                   child: ListTile(
                     leading: Icon(Icons.cloud_off_outlined),
                     title: Text('Envío desactivado'),
@@ -398,12 +917,6 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
           );
         },
       );
-
-  IconData _statusIcon(EstadoRegistro status) => switch (status) {
-        EstadoRegistro.listo => Icons.check_circle_outline,
-        EstadoRegistro.revisar => Icons.warning_amber_outlined,
-        EstadoRegistro.pendiente => Icons.pending_outlined,
-      };
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -457,18 +970,105 @@ class _PreviewStatusBanner extends StatelessWidget {
       );
 }
 
-class PreviewDraft {
-  const PreviewDraft({
-    required this.sourcePath,
-    required this.previewPath,
-    required this.origin,
-    required this.synthetic,
-  });
+class _BatchDotIndicator extends StatelessWidget {
+  const _BatchDotIndicator({required this.dot});
 
-  final String sourcePath;
-  final String previewPath;
-  final OrigenCaptura origin;
-  final bool synthetic;
+  final BatchDot dot;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (dot) {
+      BatchDot.listo => Colors.green,
+      BatchDot.revisar => Colors.amber,
+      BatchDot.pendiente => Colors.grey,
+    };
+    return Semantics(
+      label: 'batch-dot-${dot.name}',
+      child: Container(
+        key: ValueKey('batch-dot-${dot.name}'),
+        width: 10,
+        height: 10,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      ),
+    );
+  }
+}
+
+class _BatchSyncCheckIndicator extends StatelessWidget {
+  const _BatchSyncCheckIndicator({required this.check});
+
+  final BatchSyncCheck check;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (check) {
+      BatchSyncCheck.enviadoAlDia => Colors.green,
+      BatchSyncCheck.enviadoEditadoSinActualizacion => Colors.amber,
+      BatchSyncCheck.ninguna => Colors.transparent,
+    };
+    return Semantics(
+      label: 'batch-check-${check.name}',
+      child: Icon(
+        Icons.check,
+        key: ValueKey('batch-check-${check.name}'),
+        size: 14,
+        color: color,
+      ),
+    );
+  }
+}
+
+/// T09b2b: repositorio mínimo que `prepareDraft` necesita para el chequeo
+/// de duplicados. La persistencia real la hace `CredentialFormPage` vía
+/// `onSaveDraft` → createPending + saveEditedRecord; aquí no se guarda
+/// nada (prepareDraft es extracción sin guardar).
+class _PreviewDraftRepository implements IRepositorioLocal {
+  _PreviewDraftRepository(this._store);
+
+  final FileStore _store;
+
+  @override
+  Future<PipelineDuplicateMatch> checkDuplicate(
+    CaptureContext context,
+    ParsedCaptureFields fields,
+  ) async {
+    // Sin duplicados en el preview: el chequeo real ya vive en createPending.
+    return PipelineDuplicateMatch.none;
+  }
+
+  @override
+  Future<IdcRecord> savePending(CaptureRecordDraft draft) => throw StateError(
+      'El preview no guarda por pipeline; guarda el formulario.');
+
+  @override
+  Future<List<IdcRecord>> listPending() => _store.readAllPendingRecords();
+
+  @override
+  Future<void> createBackup(String destinationPath) async {}
+}
+
+/// T09b2b: motor OCR por defecto del preview. Envuelve `OcrService`
+/// (ML Kit + respaldo Tesseract offline del teléfono); el pipeline pide
+/// bytes, no rutas, así que se materializa un temporal por llamada.
+/// Las pruebas inyectan un motor sintético vía `ocrEngine`.
+class OcrServicePreviewEngine implements IOcrEngine {
+  OcrServicePreviewEngine([OcrService? service])
+      : _service = service ?? OcrService();
+
+  final OcrService _service;
+
+  @override
+  Future<OcrRecognition> recognize(Uint8List image) async {
+    final directory = await Directory.systemTemp.createTemp('idc_t09b2b_ocr_');
+    final path = '${directory.path}/ocr-input.png';
+    await File(path).writeAsBytes(image, flush: true);
+    try {
+      final text = await _service.recognizeFile(path);
+      return OcrRecognition.unscoredText(text);
+    } finally {
+      await _service.close();
+    }
+  }
 }
 
 class PreviewReviewPage extends StatefulWidget {
@@ -488,337 +1088,93 @@ class PreviewReviewPage extends StatefulWidget {
 }
 
 class _PreviewReviewPageState extends State<PreviewReviewPage> {
-  late String _previewPath = widget.sourcePath;
-  bool _adjusting = false;
+  static const _rectifier = PerspectiveRectifier();
+  late final _builder = CapturePreviewBuilder(
+    detector: LuminanceMarginDetector(),
+    rectifier: _rectifier,
+  );
 
-  Future<void> _adjustCorners() async {
-    setState(() => _adjusting = true);
-    try {
-      final corrected = await Navigator.of(context).push<String>(
-        MaterialPageRoute(
-          builder: (_) =>
-              CredentialCropReviewPage(sourcePath: widget.sourcePath),
-        ),
-      );
-      if (mounted && corrected != null) {
-        setState(() => _previewPath = corrected);
-      }
-    } finally {
-      if (mounted) setState(() => _adjusting = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Vista previa digitalizada')),
-        body: SafeArea(
-          child: Column(
-            children: [
-              Expanded(
-                child: Container(
-                  color: Colors.black,
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  child: Image.file(File(_previewPath), fit: BoxFit.contain),
-                ),
-              ),
-              if (widget.synthetic)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text('Imagen ficticia de prueba'),
-                ),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: _adjusting
-                                ? null
-                                : () => Navigator.of(context).pop(),
-                            child: const Text('Repetir'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _adjusting ? null : _adjustCorners,
-                            icon: const Icon(Icons.crop_rotate),
-                            label: Text(
-                                _adjusting ? 'Ajustando…' : 'Ajustar esquinas'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.icon(
-                        onPressed: _adjusting
-                            ? null
-                            : () => Navigator.of(context).pop(
-                                  PreviewDraft(
-                                    sourcePath: widget.sourcePath,
-                                    previewPath: _previewPath,
-                                    origin: widget.origin,
-                                    synthetic: widget.synthetic,
-                                  ),
-                                ),
-                        icon: const Icon(Icons.check),
-                        label: const Text('Aceptar y continuar'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-}
-
-class PreviewFormPage extends StatefulWidget {
-  const PreviewFormPage({
-    required this.store,
-    required this.draft,
-    super.key,
-  });
-
-  final FileStore store;
-  final PreviewDraft draft;
-
-  @override
-  State<PreviewFormPage> createState() => _PreviewFormPageState();
-}
-
-class _PreviewFormPageState extends State<PreviewFormPage> {
-  late final TextEditingController _name =
-      TextEditingController(text: widget.draft.synthetic ? 'PRUEBA' : '');
-  late final TextEditingController _paternal =
-      TextEditingController(text: widget.draft.synthetic ? 'SINTETICA' : '');
-  late final TextEditingController _maternal =
-      TextEditingController(text: widget.draft.synthetic ? 'FICTICIA' : '');
-  final TextEditingController _curp = TextEditingController();
-  final TextEditingController _voterKey = TextEditingController();
-  final TextEditingController _street = TextEditingController();
-  final TextEditingController _number = TextEditingController();
-  final TextEditingController _colony = TextEditingController();
-  final TextEditingController _postalCode = TextEditingController();
-  final TextEditingController _sectionController = TextEditingController();
-  final TextEditingController _municipality = TextEditingController();
-  final TextEditingController _phone = TextEditingController();
-  final TextEditingController _reference = TextEditingController();
-  DateTime? _birthDate;
-  Vinculo _vinculo = Vinculo.simpatizante;
-  bool _saving = false;
+  CapturePreview? _preview;
   String? _error;
+  bool _writing = false;
 
   @override
   void initState() {
     super.initState();
-    if (widget.draft.synthetic) _birthDate = DateTime(1990, 4, 10);
+    _prepare();
   }
 
-  @override
-  void dispose() {
-    _name.dispose();
-    _paternal.dispose();
-    _maternal.dispose();
-    _curp.dispose();
-    _voterKey.dispose();
-    _street.dispose();
-    _number.dispose();
-    _colony.dispose();
-    _postalCode.dispose();
-    _sectionController.dispose();
-    _municipality.dispose();
-    _phone.dispose();
-    _reference.dispose();
-    super.dispose();
-  }
-
-  Future<void> _chooseBirthDate() async {
-    final date = await showDatePicker(
-      context: context,
-      firstDate: DateTime(1900),
-      lastDate: DateTime.now(),
-      initialDate: _birthDate ?? DateTime(1990, 4, 10),
-    );
-    if (date != null) setState(() => _birthDate = date);
-  }
-
-  Future<void> _save() async {
-    if (_saving) return;
-    if (_name.text.trim().isEmpty || _birthDate == null) {
-      setState(
-          () => _error = 'Completa nombre y fecha para guardar el fixture.');
-      return;
-    }
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
+  Future<void> _prepare() async {
     try {
-      // 00000 is a non-production sentinel required by the existing record model.
-      final record = await widget.store.createPending(
-        jornadaId: 'PREVIEW_TEMPORAL',
-        nombre: _name.text.trim(),
-        paterno: _paternal.text.trim(),
-        materno: _maternal.text.trim(),
-        fechaNacimiento: _birthDate!,
-        municipioInegi: '00000',
-        curp: _curp.text.trim().isEmpty ? null : _curp.text.trim(),
-        claveElector:
-            _voterKey.text.trim().isEmpty ? null : _voterKey.text.trim(),
-        sourceImagePath: widget.draft.sourcePath,
-        calle: _street.text.trim(),
-        numeroDomicilio: _number.text.trim(),
-        colonia: _colony.text.trim(),
-        cp: _postalCode.text.trim(),
-        seccion: _sectionController.text.trim(),
-        municipio: _municipality.text.trim(),
-        numeroTelefonico: _phone.text.trim(),
-        referente: _reference.text.trim(),
-        origenCaptura: widget.draft.origin,
-        vinculo: _vinculo,
-      );
-      if (mounted) Navigator.of(context).pop(record);
-    } catch (_) {
+      final bytes = await File(widget.sourcePath).readAsBytes();
+      final preview = await _builder.prepare(bytes);
+      if (mounted) setState(() => _preview = preview);
+    } on Object {
       if (mounted) {
-        setState(() => _error = 'No se pudo guardar la ficha temporal.');
+        setState(() => _error = 'No se pudo digitalizar esta imagen.');
       }
-    } finally {
-      if (mounted) setState(() => _saving = false);
     }
   }
 
-  Widget _field(String label, TextEditingController controller) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: TextField(
-          controller: controller,
-          decoration: InputDecoration(
-            labelText: label,
-            border: const OutlineInputBorder(),
-          ),
-        ),
-      );
-
-  Widget _section(String title, List<Widget> children) => Card(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 10),
-              ...children,
-            ],
-          ),
-        ),
-      );
+  Future<void> _accept(DigitalizationAcceptance accepted) async {
+    if (_writing) return;
+    setState(() => _writing = true);
+    try {
+      // T09b2b: la revisión devuelve el CapturePreview aceptado; el
+      // pipeline (prepareDraft) corre sobre él sin archivos intermedios.
+      if (!mounted) return;
+      Navigator.of(context).pop(accepted.front);
+    } on Object {
+      if (mounted) {
+        setState(() {
+          _writing = false;
+          _error = 'No se pudo conservar la vista digitalizada.';
+        });
+      }
+    }
+  }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Formulario de revisión')),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
+  Widget build(BuildContext context) {
+    final preview = _preview;
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        children: [
-                          Image.file(File(widget.draft.sourcePath),
-                              height: 100, fit: BoxFit.contain),
-                          const Text('Frente'),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: Column(
-                        children: [
-                          Image.file(File(widget.draft.previewPath),
-                              height: 100, fit: BoxFit.contain),
-                          const Text('Vista previa'),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+            const Text('Vista previa digitalizada'),
+            if (widget.synthetic)
+              const Text(
+                'Imagen ficticia de prueba',
+                style: TextStyle(fontSize: 12),
               ),
-            ),
-            _section('Identidad', [
-              _field('Nombre(s)', _name),
-              _field('Apellido paterno', _paternal),
-              _field('Apellido materno', _maternal),
-              _field('CURP', _curp),
-              _field('Clave de elector', _voterKey),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Fecha de nacimiento'),
-                subtitle: Text(_birthDate == null
-                    ? 'Selecciona para el fixture temporal'
-                    : '${_birthDate!.day.toString().padLeft(2, '0')}/${_birthDate!.month.toString().padLeft(2, '0')}/${_birthDate!.year}'),
-                trailing: IconButton(
-                  onPressed: _chooseBirthDate,
-                  icon: const Icon(Icons.calendar_month),
-                ),
-              ),
-              if (widget.draft.synthetic)
-                const Text(
-                    'Campos ficticios precargados solo para el fixture.'),
-            ]),
-            _section('Domicilio', [
-              _field('Calle', _street),
-              _field('Número de domicilio', _number),
-              _field('Colonia', _colony),
-              _field('Código postal', _postalCode),
-              _field('Municipio', _municipality),
-            ]),
-            _section('Electoral y contacto', [
-              _field('Sección', _sectionController),
-              _field('Teléfono', _phone),
-              _field('Referente', _reference),
-              DropdownButtonFormField<Vinculo>(
-                initialValue: _vinculo,
-                decoration: const InputDecoration(labelText: 'Vínculo'),
-                items: Vinculo.values
-                    .map((value) => DropdownMenuItem(
-                          value: value,
-                          child: Text(value.name),
-                        ))
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null) setState(() => _vinculo = value);
-                },
-              ),
-            ]),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(_error!,
-                    style:
-                        TextStyle(color: Theme.of(context).colorScheme.error)),
-              ),
-            FilledButton.icon(
-              onPressed: _saving ? null : _save,
-              icon: _saving
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.save_outlined),
-              label: Text(_saving ? 'Guardando…' : 'Guardar localmente'),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-                'La ficha se guarda en la base temporal. No hay envío remoto.'),
           ],
         ),
-      );
+      ),
+      body: SafeArea(
+        child: preview != null
+            ? DigitalizationPreview(
+                front: preview,
+                rectifier: _rectifier,
+                onAccept: _accept,
+                onRepeat: (_) => Navigator.of(context).pop(),
+              )
+            : Center(
+                child: _error == null
+                    ? const CircularProgressIndicator()
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_error!),
+                          const SizedBox(height: 12),
+                          OutlinedButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: const Text('Repetir'),
+                          ),
+                        ],
+                      ),
+              ),
+      ),
+    );
+  }
 }

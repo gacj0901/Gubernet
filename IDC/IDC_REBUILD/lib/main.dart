@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'core/config/app_config.dart';
 import 'core/models/idc_record.dart';
+import 'core/ocr/zone_field_parser.dart';
 import 'core/pipeline/capture_pipeline.dart';
 import 'core/storage/file_store.dart';
 import 'core/storage/local_database.dart';
@@ -35,6 +36,7 @@ Future<void> main() async {
       PreviewIdcApp(
         store: FileStore(layout, database),
         syntheticImagePath: syntheticImagePath,
+        syncConfigured: false,
       ),
     );
     return;
@@ -48,7 +50,7 @@ class IdcApp extends StatelessWidget {
   const IdcApp(
     this.store,
     this.configStore, {
-    this.parserCampos = const OcrFieldParserAdapter(),
+    this.parserCampos = const ZoneOcrFieldParser(),
     super.key,
   });
 
@@ -115,7 +117,7 @@ class CaptureStub extends StatefulWidget {
   const CaptureStub(
     this.store,
     this.configStore, {
-    this.parserCampos = const OcrFieldParserAdapter(),
+    this.parserCampos = const ZoneOcrFieldParser(),
     this.sync,
     super.key,
   });
@@ -146,6 +148,7 @@ class _CaptureStubState extends State<CaptureStub> {
   final _referente = TextEditingController();
   DateTime? _birthDate;
   String? _sourceImagePath;
+  String? _previewImagePath;
   final _ocrText = TextEditingController();
   late final SyncPort _sync;
   late final bool _ownsSync;
@@ -233,6 +236,7 @@ class _CaptureStubState extends State<CaptureStub> {
       setState(() {
         _message = 'Ficha guardada en este dispositivo. Enviando al receptor…';
         _sourceImagePath = null;
+        _previewImagePath = null;
         _ocrText.clear();
         _name.clear();
         _paterno.clear();
@@ -423,7 +427,8 @@ class _CaptureStubState extends State<CaptureStub> {
     }
 
     setState(() {
-      _sourceImagePath = draft.imagePath;
+      _sourceImagePath = draft.originalImagePath;
+      _previewImagePath = draft.imagePath;
       _ocrText.text = draft.ocrText;
       // OCR es asistivo: solo propone datos detectados y nunca reemplaza
       // lo que el operador ya capturó manualmente.
@@ -703,8 +708,11 @@ class _CaptureStubState extends State<CaptureStub> {
                   const SizedBox(height: 12),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: Image.file(File(_sourceImagePath!),
-                        height: 160, fit: BoxFit.cover),
+                    child: Image.file(
+                      File(_previewImagePath ?? _sourceImagePath!),
+                      height: 160,
+                      fit: BoxFit.cover,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   TextField(

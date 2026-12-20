@@ -18,6 +18,16 @@
 /IDC/*.ico
 /IDC/idc-yolox-development-*/
 
+# Runtime backups / local data inside the project — never commit.
+IDC/IDC_REBUILD/**/*.xlsx
+IDC/IDC_REBUILD/**/*.xls
+IDC/IDC_REBUILD/**/*harness*out*.json
+IDC/IDC_REBUILD/**/*.db
+IDC/IDC_REBUILD/**/*.sqlite
+IDC/IDC_REBUILD/**/*.sqlite3
+IDC/IDC_REBUILD/tool/out/
+IDC/IDC_REBUILD/tool/output/
+
 # OS and editor local files.
 .DS_Store
 Thumbs.db

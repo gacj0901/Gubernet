@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:path/path.dart' as p;
 import 'package:synchronized/synchronized.dart';
 
+import '../batch/batch_mapper.dart';
 import '../models/idc_record.dart';
 import '../naming/dedupe_key.dart';
 import '../naming/filename_builder.dart';
@@ -152,6 +153,248 @@ class FileStore {
       }
       return record;
     });
+  }
+
+  /// T09a: reescribe el JSON pendiente con el registro editado y actualiza
+  /// su fila SQLite. Orden JSON → BD; si la BD falla, se restaura el JSON
+  /// previo (rollback) para que ficha y fila nunca queden en estados
+  /// distintos. No reescribe stem, filename ni id.
+  Future<IdcRecord> saveEditedRecord(IdcRecord record) =>
+      _storageLock.synchronized(() => _saveEditedRecordLocked(record));
+
+  /// Cuerpo de [saveEditedRecord] sin adquirir el lock: lo reutiliza la
+  /// transición enviado→editado, que ya corre bajo el mismo lock.
+  Future<IdcRecord> _saveEditedRecordLocked(IdcRecord record) async {
+    final file = File('${layout.pending.path}/${record.filename}');
+    if (!await file.exists()) {
+      throw StateError('No existe el registro pendiente: ${record.filename}');
+    }
+    final previous = await file.readAsString();
+    await _writeJson(file, record.toJson());
+    try {
+      await database.updateEditedRecord(record);
+    } catch (_) {
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(previous, flush: true);
+      await temp.rename(file.path);
+      rethrow;
+    }
+    return record;
+  }
+
+  /// T09b1: lectura unificada del lote desde las filas de la BD
+  /// (`batchRows`: pendientes y enviados). El JSON se lee desde
+  /// `pending_path` cuando la fila está pendiente y desde el corte
+  /// enviado (`sent_cut_path`) cuando está enviada, pero el
+  /// [BatchEntry] conserva el status de la BD, no el del JSON.
+  Future<List<BatchEntry>> readBatch() async {
+    final rows = await database.batchRows();
+    final entries = <BatchEntry>[];
+    for (final row in rows) {
+      final id = row['id'];
+      if (id is! String || id.trim().isEmpty) {
+        throw StateError('Fila del lote sin id válido.');
+      }
+      final status = _statusFromRow(row['status'], id);
+      final pendingPath = _stringOrNull(row['pending_path']);
+      final sentCutPath = _stringOrNull(row['sent_cut_path']);
+      final jsonPath = _batchJsonPath(
+        id: id,
+        status: status,
+        pendingPath: pendingPath,
+        sentCutPath: sentCutPath,
+      );
+      if (jsonPath == null) {
+        throw StateError('El registro $id no tiene JSON localizable '
+            '(pending_path y sent_cut_path vacíos).');
+      }
+      final file = File(jsonPath);
+      if (!await file.exists()) {
+        throw StateError('No existe el JSON del registro $id: $jsonPath');
+      }
+      final record = await readPendingRecord(jsonPath);
+      if (record.id != id) {
+        throw StateError(
+            'La identidad del JSON no coincide con la fila: $id');
+      }
+      entries.add(
+        BatchEntry(
+          record: record,
+          status: status,
+          pendingPath: pendingPath,
+          sentCutPath: sentCutPath,
+        ),
+      );
+    }
+    return entries;
+  }
+
+  /// T09b1: edición de un registro YA ENVIADO, bajo lock y en la misma
+  /// fila (sin copia ni migración):
+  ///
+  /// 1. Foto de la fila enviada con `rowById` + validaciones previas
+  ///    (status `sent`, acuse presente, JSON del corte legible y con la
+  ///    misma identidad, sin JSON pendiente previo).
+  /// 2. Restaura una COPIA del JSON enviado a `pending/` (el archivo del
+  ///    corte nunca se mueve ni se toca).
+  /// 3. Transición BD `sent → pending` conservando `sent_cut_path`.
+  /// 4. Aplica la edición con la misma lógica de [saveEditedRecord]
+  ///    (JSON → BD con rollback del JSON si la BD falla).
+  ///
+  /// Ante cualquier falla posterior al paso 2, rollback completo:
+  /// restaura la fila fotografiada con `restoreRecordRow`, retira el
+  /// JSON restaurado de `pending/` y deja el enviado intacto. Si el
+  /// propio rollback falla, se reporta explícitamente.
+  Future<IdcRecord> saveEditedSentRecord(IdcRecord edited) async {
+    return _storageLock.synchronized(() async {
+      final id = edited.id;
+      if (id.trim().isEmpty || edited.filename != '$id.json') {
+        throw StateError(
+            'Nombre de registro no válido: ${edited.filename}');
+      }
+      final rowBefore = await database.rowById(id);
+      if (rowBefore == null) {
+        throw StateError('SQLite no encontró el registro enviado: $id');
+      }
+      if (rowBefore['status'] != SyncStatus.sent.name) {
+        throw StateError('El registro $id no está enviado; no aplica '
+            'la edición de enviado.');
+      }
+      final sentCut = _stringOrNull(rowBefore['sent_cut_path']);
+      if (sentCut == null) {
+        throw StateError('El registro $id no conserva acuse de envío '
+            '(sent_cut_path vacío).');
+      }
+      final sentJsonPath = sentCut.toLowerCase().endsWith('.json')
+          ? sentCut
+          : '$sentCut/${edited.filename}';
+      final sentFile = File(sentJsonPath);
+      if (!await sentFile.exists()) {
+        throw StateError(
+            'No existe el JSON enviado del registro $id: $sentJsonPath');
+      }
+      final sentContent = await sentFile.readAsString();
+      final decoded = jsonDecode(sentContent);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Registro JSON inválido.');
+      }
+      final sentRecord = IdcRecord.fromJson(decoded);
+      if (sentRecord.id != id || sentRecord.filename != edited.filename) {
+        throw StateError(
+            'La identidad del JSON enviado no coincide: $id');
+      }
+      final pendingFile =
+          File('${layout.pending.path}/${edited.filename}');
+      if (await pendingFile.exists()) {
+        throw StateError('Ya existe un JSON pendiente para este registro: '
+            '${edited.filename}');
+      }
+      // El id/filename se conservan; solo el status del JSON pasa a
+      // pendiente porque la fila manda.
+      final pending = IdcRecord(
+        id: edited.id,
+        jornadaId: edited.jornadaId,
+        nombre: edited.nombre,
+        paterno: edited.paterno,
+        materno: edited.materno,
+        fechaNacimiento: edited.fechaNacimiento,
+        municipioInegi: edited.municipioInegi,
+        filenameStem: edited.filenameStem,
+        filename: edited.filename,
+        dedupeKey: edited.dedupeKey,
+        createdAt: edited.createdAt,
+        status: SyncStatus.pending,
+        vinculo: edited.vinculo,
+        origenCaptura: edited.origenCaptura,
+        estado: edited.estado,
+        motivosRevision: edited.motivosRevision,
+        curp: edited.curp,
+        claveElector: edited.claveElector,
+        sourceImageFilename: edited.sourceImageFilename,
+        numeroTelefonico: edited.numeroTelefonico,
+        calle: edited.calle,
+        numeroDomicilio: edited.numeroDomicilio,
+        colonia: edited.colonia,
+        cp: edited.cp,
+        seccion: edited.seccion,
+        municipio: edited.municipio,
+        referente: edited.referente,
+        estadoNacimiento: edited.estadoNacimiento,
+        imagenReverso: edited.imagenReverso,
+        zonaTelefono: edited.zonaTelefono,
+      );
+
+      var pendingWriteAttempted = false;
+      var transitioned = false;
+      try {
+        pendingWriteAttempted = true;
+        final temp = File('${pendingFile.path}.tmp');
+        await temp.writeAsString(sentContent, flush: true);
+        await temp.rename(pendingFile.path);
+        await database.transitionSentToPendingPreservingSentCut(
+          id,
+          pendingPath: pendingFile.path,
+        );
+        transitioned = true;
+        return await _saveEditedRecordLocked(pending);
+      } catch (_) {
+        Object? rollbackError;
+        if (transitioned) {
+          try {
+            await database.restoreRecordRow(rowBefore);
+          } catch (error) {
+            rollbackError = error;
+          }
+        }
+        if (pendingWriteAttempted) {
+          try {
+            if (await pendingFile.exists()) await pendingFile.delete();
+          } catch (error) {
+            rollbackError ??= error;
+          }
+          try {
+            final temp = File('${pendingFile.path}.tmp');
+            if (await temp.exists()) await temp.delete();
+          } catch (error) {
+            rollbackError ??= error;
+          }
+        }
+        if (rollbackError != null) {
+          throw StateError('Falló la edición del enviado $id y el '
+              'rollback quedó incompleto: $rollbackError. Revisar '
+              'manualmente la fila y pending/; el JSON del corte '
+              'enviado no se movió.');
+        }
+        rethrow;
+      }
+    });
+  }
+
+  SyncStatus _statusFromRow(Object? raw, String id) {
+    for (final status in SyncStatus.values) {
+      if (status.name == raw) return status;
+    }
+    throw StateError('Status desconocido en la fila $id: $raw');
+  }
+
+  String? _stringOrNull(Object? raw) =>
+      raw is String && raw.trim().isNotEmpty ? raw : null;
+
+  String? _batchJsonPath({
+    required String id,
+    required SyncStatus status,
+    required String? pendingPath,
+    required String? sentCutPath,
+  }) {
+    if (status == SyncStatus.pending && pendingPath != null) {
+      return pendingPath;
+    }
+    if (sentCutPath != null) {
+      return sentCutPath.toLowerCase().endsWith('.json')
+          ? sentCutPath
+          : '$sentCutPath/$id.json';
+    }
+    return pendingPath;
   }
 
   Future<Directory> moveConfirmedBatch({

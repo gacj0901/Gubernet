@@ -284,6 +284,68 @@ class LocalDatabase {
     );
   }
 
+  /// T09a: fila cruda por id (o null si no existe), para leer un registro
+  /// existente antes de editar.
+  Future<Map<String, Object?>?> rowById(String id) async {
+    final rows = await _database.query(
+      'records',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.first;
+  }
+
+  /// T09a: actualiza la fila de un registro pendiente con los valores
+  /// editados por el operador. Recalcula los hashes de identidad, toca
+  /// `updated_at` y no reescribe id, stem ni filename. Transaccional: si
+  /// la fila no existe o no está pendiente, no cambia nada y lanza.
+  Future<void> updateEditedRecord(IdcRecord record) async {
+    record.validate();
+    await _database.transaction((txn) async {
+      final rows = await txn.query(
+        'records',
+        columns: const ['status', 'pending_path'],
+        where: 'id = ?',
+        whereArgs: [record.id],
+        limit: 1,
+      );
+      if (rows.isEmpty) {
+        throw StateError('SQLite no encontró el registro a editar: ${record.id}');
+      }
+      final current = rows.first;
+      if (current['status'] != SyncStatus.pending.name) {
+        throw StateError(
+          'El registro ${record.id} ya no está pendiente; no es editable.',
+        );
+      }
+      final updated = await txn.update(
+        'records',
+        {
+          'vinculo': record.vinculo.name,
+          'estado_nacimiento': record.estadoNacimiento,
+          'imagen_reverso': record.imagenReverso,
+          'origen_captura': record.origenCaptura.name,
+          'zona_telefono': record.zonaTelefono,
+          'estado': record.estado.code,
+          'motivos_revision': jsonEncode(
+            record.motivosRevision.map((motivo) => motivo.code).toList(),
+          ),
+          'curp_hash': _identityHash(record.curp),
+          'clave_elector_hash': _identityHash(record.claveElector),
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ? AND status = ?',
+        whereArgs: [record.id, SyncStatus.pending.name],
+      );
+      if (updated != 1) {
+        throw StateError(
+          'SQLite no actualizó el registro editado: ${record.id}',
+        );
+      }
+    });
+  }
+
   Future<void> markSent(String id, String sentCutPath) =>
       markSentBatch({id: sentCutPath});
 
@@ -326,6 +388,100 @@ class LocalDatabase {
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  /// T09b1: filas del lote (pendientes y enviados) para la lectura
+  /// unificada, en orden estable de captura.
+  Future<List<Map<String, Object?>>> batchRows() => _database.query(
+        'records',
+        where: 'status IN (?, ?)',
+        whereArgs: [SyncStatus.pending.name, SyncStatus.sent.name],
+        orderBy: 'created_at ASC, id ASC',
+      );
+
+  /// T09b1: transición enviado→editado sobre la MISMA fila, sin copia ni
+  /// migración. Pasa la fila a `pending` con su `pending_path` restaurado y
+  /// CONSERVA `sent_cut_path` (el acuse anterior) para que la palomita
+  /// amarilla sepa que falta la actualización. Transaccional: exige que la
+  /// fila exista, esté enviada y tenga acuse; si no, no cambia nada.
+  Future<void> transitionSentToPendingPreservingSentCut(
+    String id, {
+    required String pendingPath,
+  }) async {
+    await _database.transaction((txn) async {
+      final rows = await txn.query(
+        'records',
+        columns: const ['status', 'sent_cut_path'],
+        where: 'id = ?',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (rows.isEmpty) {
+        throw StateError('SQLite no encontró el registro enviado: $id');
+      }
+      final current = rows.first;
+      if (current['status'] != SyncStatus.sent.name) {
+        throw StateError('El registro $id no está enviado; no aplica '
+            'la transición enviado→editado.');
+      }
+      final sentCutPath = current['sent_cut_path'];
+      if (sentCutPath is! String || sentCutPath.trim().isEmpty) {
+        throw StateError('El registro $id no conserva acuse de envío '
+            '(sent_cut_path vacío).');
+      }
+      final updated = await txn.update(
+        'records',
+        {
+          'status': SyncStatus.pending.name,
+          'pending_path': pendingPath,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id = ? AND status = ? AND sent_cut_path = ?',
+        whereArgs: [id, SyncStatus.sent.name, sentCutPath],
+      );
+      if (updated != 1) {
+        throw StateError('SQLite no movió el enviado a pendiente: $id');
+      }
+    });
+  }
+
+  /// T09b1: restaura una fila completa desde una foto previa (`rowById`)
+  /// para el rollback de la transición enviado→editado. Vuelve a dejar la
+  /// fila exactamente como enviada (status, rutas, metadatos y hashes).
+  Future<void> restoreRecordRow(Map<String, Object?> row) async {
+    final id = row['id'];
+    if (id is! String || id.trim().isEmpty) {
+      throw ArgumentError.value(id, 'row[id]', 'La fila no trae id válido.');
+    }
+    await _database.transaction((txn) async {
+      final updated = await txn.update(
+        'records',
+        {
+          'jornada_id': row['jornada_id'],
+          'filename_stem': row['filename_stem'],
+          'dedupe_key': row['dedupe_key'],
+          'status': row['status'],
+          'pending_path': row['pending_path'],
+          'sent_cut_path': row['sent_cut_path'],
+          'created_at': row['created_at'],
+          'updated_at': row['updated_at'],
+          'vinculo': row['vinculo'],
+          'estado_nacimiento': row['estado_nacimiento'],
+          'imagen_reverso': row['imagen_reverso'],
+          'origen_captura': row['origen_captura'],
+          'zona_telefono': row['zona_telefono'],
+          'estado': row['estado'],
+          'motivos_revision': row['motivos_revision'],
+          'curp_hash': row['curp_hash'],
+          'clave_elector_hash': row['clave_elector_hash'],
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      if (updated != 1) {
+        throw StateError('SQLite no restauró la fila: $id');
+      }
+    });
   }
 
   Future<void> close() => _database.close();

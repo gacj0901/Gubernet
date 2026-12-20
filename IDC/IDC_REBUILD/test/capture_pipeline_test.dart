@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:idc_rebuild/core/models/idc_record.dart';
+import 'package:idc_rebuild/core/ocr/zone_field_parser.dart';
 import 'package:idc_rebuild/core/pipeline/capture_pipeline.dart';
 
 void main() {
@@ -97,6 +98,131 @@ void main() {
     expect(repository.savedDrafts.single.originalImage, [5, 4, 3]);
   });
 
+  test('geometría cruzada, degenerada o no finita se rechaza', () {
+    final crossed = NormalizedQuadrilateral.tryFromPoints([
+      NormalizedPoint(.1, .1),
+      NormalizedPoint(.9, .9),
+      NormalizedPoint(.9, .1),
+      NormalizedPoint(.1, .9),
+    ]);
+    final degenerate = NormalizedQuadrilateral.tryFromPoints([
+      NormalizedPoint(.1, .1),
+      NormalizedPoint(.1, .1),
+      NormalizedPoint(.9, .9),
+      NormalizedPoint(.1, .9),
+    ]);
+    expect(crossed, isNull);
+    expect(degenerate, isNull);
+    expect(
+      () => NormalizedPoint(double.nan, .5),
+      throwsArgumentError,
+    );
+    expect(
+      () => NormalizedPoint(double.infinity, .5),
+      throwsArgumentError,
+    );
+    expect(
+      NormalizedQuadrilateral.tryFromPoints(corners.points),
+      isNotNull,
+    );
+  });
+
+  test('sin digitalización aceptable no se ejecuta OCR ni se guarda', () async {
+    final detector = _FakeDetector(const []);
+    final rectifier = _FakeRectifier(Uint8List.fromList([6, 5, 4]));
+    final ocr = _FakeOcr({5: _recognition(.99)});
+    final repository = _FakeRepository();
+    final pipeline = _pipeline(detector, rectifier, ocr, repository);
+    final preview = await pipeline.preparePreview(
+      Uint8List.fromList([5, 4, 3]),
+    );
+
+    expect(preview.hasDigitalization, isFalse);
+    expect(preview.previewImage, [5, 4, 3]);
+    await expectLater(
+      pipeline.acceptPreview(preview, accepted: true, context: context),
+      throwsStateError,
+    );
+    expect(ocr.seenImages, isEmpty);
+    expect(repository.savedDrafts, isEmpty);
+  });
+
+  test('respaldo por campo: lectura débil en la digitalizada se relee del original',
+      () async {
+    // La digitalizada lee el CP con confianza 0.30; el ORIGINAL lo lee con
+    // 0.95. El respaldo por campo sustituye SOLO ese campo.
+    OcrRecognition buildRecognition(double cpConfidence) => OcrRecognition(
+          blocks: [
+            OcrTextBlock(
+              text: 'NOMBRE: PRUEBA',
+              confidence: 0.95,
+              rect: OcrBlockRect(left: 0.05, top: 0.20, width: 0.40, height: 0.04),
+            ),
+            OcrTextBlock(
+              text: 'APELLIDO PATERNO: SINTETICO',
+              confidence: 0.95,
+              rect: OcrBlockRect(left: 0.05, top: 0.26, width: 0.45, height: 0.04),
+            ),
+            OcrTextBlock(
+              text: 'APELLIDO MATERNO: FICTICIO',
+              confidence: 0.95,
+              rect: OcrBlockRect(left: 0.05, top: 0.32, width: 0.45, height: 0.04),
+            ),
+            OcrTextBlock(
+              text: 'C.P.: 06700',
+              confidence: cpConfidence,
+              rect: OcrBlockRect(left: 0.05, top: 0.60, width: 0.30, height: 0.04),
+            ),
+            OcrTextBlock(
+              text: 'FECHA DE NACIMIENTO: 10/04/1990',
+              confidence: 0.95,
+              rect: OcrBlockRect(left: 0.60, top: 0.20, width: 0.35, height: 0.04),
+            ),
+          ],
+          confidence: 0.90,
+        );
+    final detector = _FakeDetector([
+      DetectedQuadrilateral(corners: corners, confidence: 0.94),
+    ]);
+    final rectifier = _FakeRectifier(Uint8List.fromList([9, 8, 7]));
+    final ocr = _FakeOcr({
+      9: buildRecognition(0.30),
+      1: buildRecognition(0.95),
+    });
+    final repository = _FakeRepository();
+    // El fixture usa el parser por zonas (el de producción): el adaptador
+    // legacy no extrae el CP de una línea suelta 'C.P.: 06700' fuera de un
+    // bloque DOMICILIO, y por eso el respaldo por campo nunca se dispararía.
+    final pipeline = _pipeline(
+      detector,
+      rectifier,
+      ocr,
+      repository,
+      parser: const ZoneOcrFieldParser(),
+    );
+    final preview = await pipeline.preparePreview(Uint8List.fromList([1, 2, 3]));
+
+    final record = await pipeline.acceptPreview(
+      preview,
+      accepted: true,
+      context: context,
+    );
+
+    // OCR corrió sobre la digitalizada y sobre el original (respaldo).
+    expect(ocr.seenImages.map((bytes) => bytes.toList()).toList(), [
+      [9, 8, 7],
+      [1, 2, 3],
+    ]);
+    final savedFields = repository.savedDrafts.single.fields;
+    // El CP débil se rescata del original con sus ceros a la izquierda.
+    expect(savedFields.values.cp, '06700');
+    expect(savedFields.confidenceByField['cp'], 0.95);
+    // Los campos sólidos de la digitalizada no se tocan.
+    expect(savedFields.values.nombre, 'PRUEBA');
+    expect(record.estado, EstadoRegistro.listo);
+    expect(record.motivosRevision, isEmpty);
+  });
+
   test('duplicado posible queda REVISAR/DUPLICADO_POSIBLE', () async {
     final repository = _FakeRepository(
       duplicateMatch: PipelineDuplicateMatch.possible,
@@ -152,13 +278,14 @@ CapturePipeline _pipeline(
   _FakeDetector detector,
   _FakeRectifier rectifier,
   _FakeOcr ocr,
-  _FakeRepository repository,
-) =>
+  _FakeRepository repository, {
+  IParserCampos parser = const OcrFieldParserAdapter(),
+}) =>
     CapturePipeline(
       detector: detector,
       rectifier: rectifier,
       ocr: ocr,
-      parser: const OcrFieldParserAdapter(),
+      parser: parser,
       validator: const ContractCaptureValidator(),
       repository: repository,
     );

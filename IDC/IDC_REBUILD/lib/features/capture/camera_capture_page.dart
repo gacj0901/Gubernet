@@ -1,27 +1,34 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
-import '../../core/detection/credential_detector.dart';
 import '../../core/ocr/ocr_service.dart';
-import 'credential_crop_review_page.dart';
+import '../../core/pipeline/capture_pipeline.dart';
+import '../../core/pipeline/luminance_margin_detector.dart';
+import '../../core/pipeline/perspective_rectifier.dart';
+import 'digitalization_preview.dart';
 
 class CaptureDraft {
   const CaptureDraft({
     required this.imagePath,
+    required this.originalImagePath,
     required this.ocrText,
     this.detectorMessage,
   });
 
+  /// Imagen digitalizada que se presenta en el formulario.
   final String imagePath;
+
+  /// Captura intacta que se conserva en el respaldo local.
+  final String originalImagePath;
   final String ocrText;
   final String? detectorMessage;
 }
 
-/// Uses the device camera, automatic YOLO crop, manual corner fallback,
-/// perspective normalization and on-device OCR. It deliberately avoids the
-/// Google Play services scanner that throws on the target Zenfone.
+/// Usa cámara, detección/digitalización T06 y aceptación antes de cualquier OCR.
+/// Evita el escáner de Google Play services que falla en el Zenfone objetivo.
 class CameraCapturePage extends StatefulWidget {
   const CameraCapturePage({super.key});
 
@@ -31,6 +38,12 @@ class CameraCapturePage extends StatefulWidget {
 
 class _CameraCapturePageState extends State<CameraCapturePage>
     with WidgetsBindingObserver {
+  static const _rectifier = PerspectiveRectifier();
+  late final _previewBuilder = CapturePreviewBuilder(
+    detector: LuminanceMarginDetector(),
+    rectifier: _rectifier,
+  );
+
   CameraController? _controller;
   bool _initializing = true;
   bool _busy = false;
@@ -65,30 +78,50 @@ class _CameraCapturePageState extends State<CameraCapturePage>
   }
 
   Future<void> _readAndReturnImage(
-    String imagePath,
-    String message,
-    Future<String> originalOcr,
+    CapturePreview preview,
+    String originalPath,
   ) async {
     if (mounted) {
       setState(() => _status = 'Leyendo los datos de la credencial…');
     }
-    var detectorMessage = message;
+    final directory = await Directory.systemTemp.createTemp('idc_accepted_');
+    final digitalizedPath = '${directory.path}/digitalizada.png';
+    await File(digitalizedPath).writeAsBytes(
+      preview.previewImage,
+      flush: true,
+    );
+
+    // Ambos OCR comienzan aquí, después de Aceptar. Nunca se inicia un OCR
+    // paralelo mientras el operador revisa o ajusta la digitalización.
+    final digitalizedOcr = _recognizeImage(digitalizedPath);
+    final originalOcr = _recognizeImage(
+      originalPath,
+      useOfflineFallback: false,
+    );
+    final digitalizedText = await digitalizedOcr.timeout(
+      const Duration(seconds: 60),
+      onTimeout: () => '',
+    );
     final originalText = await originalOcr.timeout(
       const Duration(seconds: 60),
       onTimeout: () => '',
     );
-    final correctedText = await _recognizeImage(imagePath).timeout(
-      const Duration(seconds: 60),
-      onTimeout: () => '',
-    );
-    // The original-image OCR is the known-good base flow. OCR on the
-    // rectified crop adds a cleaner second pass; retain both so a bad crop
-    // can never erase text recognized from the camera photo.
-    final text = [originalText, correctedText]
+    final text = [originalText, digitalizedText]
         .map((value) => value.trim())
         .where((value) => value.isNotEmpty)
         .toSet()
         .join('\n');
+    var detectorMessage = preview.detected
+        ? 'Credencial detectada y digitalizada en el dispositivo.'
+        : 'Sin detección automática; digitalización con esquinas manuales.';
+    final confidence = preview.automaticDetection?.confidence;
+    if (confidence != null) {
+      detectorMessage += ' Confianza del detector: '
+          '${(confidence * 100).toStringAsFixed(0)}%.';
+    }
+    if (preview.usedManualCorners) {
+      detectorMessage += ' Esquinas ajustadas por el operador.';
+    }
     if (text.isEmpty) {
       detectorMessage +=
           ' No se reconoció texto; revisa y completa los campos.';
@@ -96,7 +129,8 @@ class _CameraCapturePageState extends State<CameraCapturePage>
     if (mounted) {
       Navigator.of(context).pop(
         CaptureDraft(
-          imagePath: imagePath,
+          imagePath: digitalizedPath,
+          originalImagePath: originalPath,
           ocrText: text,
           detectorMessage: detectorMessage,
         ),
@@ -167,6 +201,7 @@ class _CameraCapturePageState extends State<CameraCapturePage>
   Future<void> _capture() async {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized || _busy) return;
+    var cameraDisposed = false;
     setState(() {
       _busy = true;
       _error = null;
@@ -177,72 +212,45 @@ class _CameraCapturePageState extends State<CameraCapturePage>
       final photo = await controller.takePicture();
       _controller = null;
       await controller.dispose();
-
-      // Keep OCR of the full camera photo as a fallback while the detector
-      // prepares the automatic crop.
-      final originalOcr = _recognizeImage(
-        photo.path,
-        useOfflineFallback: false,
-      );
-
-      final detectionFuture = CredentialDetector.instance
-          .detectFile(photo.path)
-          .timeout(const Duration(seconds: 8))
-          .catchError((Object _) => null);
-
-      if (!mounted) return;
-      final detection = await detectionFuture;
-      if (!mounted) return;
-      String? correctedPath;
-      var autoCropped = false;
-      if (detection != null && detection.confidence >= 0.55) {
-        setState(() => _status = 'Detectando y recortando automáticamente…');
-        try {
-          correctedPath = await autoRectifyCredential(photo.path, detection);
-          autoCropped = true;
-        } catch (error) {
-          debugPrint(
-              'IDC automatic crop failed; opening manual review: $error');
-        }
+      cameraDisposed = true;
+      if (mounted) {
+        setState(() => _status = 'Detectando y digitalizando…');
       }
-      if (correctedPath == null) {
-        if (!mounted) return;
-        setState(() => _status = 'Ajusta el contorno si hace falta…');
-        correctedPath = await Navigator.of(context).push<String>(
-          MaterialPageRoute(
-            builder: (_) => CredentialCropReviewPage(
-              sourcePath: photo.path,
-              detectionFuture: Future.value(detection),
-            ),
+
+      // T06 trabaja sobre una copia en memoria. La ruta y los bytes de la
+      // captura original permanecen disponibles para Repetir y el respaldo.
+      final originalBytes = await File(photo.path).readAsBytes();
+      final preview = await _previewBuilder.prepare(originalBytes);
+      if (!mounted) return;
+      final result = await Navigator.of(context).push<Object>(
+        MaterialPageRoute(
+          builder: (_) => DigitalizationPreviewPage(
+            front: preview,
+            rectifier: _rectifier,
           ),
-        );
-      }
+        ),
+      );
       if (!mounted) return;
-      if (correctedPath == null) {
-        setState(() {
-          _busy = false;
-          _status = 'Vuelve a encuadrar y toma otra foto.';
-        });
-        await _initializeCamera();
+      if (result is DigitalizationAcceptance) {
+        await _readAndReturnImage(result.front, photo.path);
         return;
       }
 
-      setState(() => _status = 'Leyendo los datos de la credencial…');
-      var detectorMessage = autoCropped
-          ? 'Credencial detectada y recortada automáticamente.'
-          : 'Captura recortada y corregida en el dispositivo.';
-      if (detection != null) {
-        detectorMessage += ' YOLO encontró el contorno con '
-            '${(detection.confidence * 100).toStringAsFixed(0)}% de confianza.';
-      } else {
-        detectorMessage += ' Ajusta manualmente el contorno si hace falta.';
-      }
-      await _readAndReturnImage(correctedPath, detectorMessage, originalOcr);
+      // Repetir (o regresar) descarta la digitalización de la ruta y conserva
+      // la fotografía original sin ejecutar OCR ni crear un registro.
+      setState(() {
+        _busy = false;
+        _status = 'Vuelve a encuadrar y toma otra foto.';
+      });
+      await _initializeCamera();
     } catch (error) {
       debugPrint('IDC capture failed: $error');
       if (mounted) {
-        setState(
-            () => _error = 'No se pudo procesar la foto. Intenta de nuevo.');
+        setState(() {
+          _busy = false;
+          _error = 'No se pudo procesar la foto. Intenta de nuevo.';
+        });
+        if (cameraDisposed) await _initializeCamera();
       }
     } finally {
       if (mounted) setState(() => _busy = false);

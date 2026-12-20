@@ -67,7 +67,7 @@ void main() {
       'rojosAceptadosComoValidos': 0,
       'verde': true,
     });
-    expect(report.containsKey('exactitudOcrPorCampo'), isFalse);
+    expect(report.containsKey('exactitudPorCampo'), isFalse);
     expect(jsonEncode(report), isNot(contains('SINTETICO')));
     // Verify only that a local detail artifact was created; never read it.
     expect(await details.exists(), isTrue);
@@ -88,7 +88,10 @@ void main() {
 
     expect(report['deteccion'], {'conMargenes': 0, 'porcentaje': 0.0});
     expect(report['estados'], {'LISTO': 0, 'REVISAR': 1, 'PENDIENTE': 0});
-    expect(report['motivosRevision'], {'SIN_DETECCION': 1});
+    expect(report['motivosRevision'], {
+      'SIN_DETECCION': 1,
+      'ESQUINAS_MANUALES': 1,
+    });
     expect(await details.exists(), isTrue);
   });
 
@@ -116,13 +119,66 @@ void main() {
       truthFile: truth,
     );
 
-    expect(report['exactitudOcrPorCampo'], {
-      'fechaNacimiento': {'evaluados': 1, 'correctos': 1, 'porcentaje': 100.0},
-      'materno': {'evaluados': 1, 'correctos': 1, 'porcentaje': 100.0},
-      'nombre': {'evaluados': 1, 'correctos': 1, 'porcentaje': 100.0},
-      'paterno': {'evaluados': 1, 'correctos': 1, 'porcentaje': 100.0},
+    final exactitud = report['exactitudPorCampo'] as Map<String, Object?>;
+    expect(
+      exactitud.keys,
+      containsAll(['nombre', 'paterno', 'materno', 'fechaNacimiento']),
+    );
+    expect((exactitud['nombre'] as Map)['lectura'], {
+      'evaluados': 1,
+      'correctos': 1,
+      'porcentaje': 100.0,
+    });
+    expect((exactitud['nombre'] as Map)['asignacion'], {
+      'asignado': 1,
+      'sinValor': 0,
+      'anclaNegativa': 0,
+    });
+    for (final key in ['paterno', 'materno']) {
+      expect((exactitud[key] as Map)['lectura'], {
+        'evaluados': 1,
+        'correctos': 1,
+        'porcentaje': 100.0,
+      });
+      expect((exactitud[key] as Map)['asignacion'], {
+        'asignado': 1,
+        'sinValor': 0,
+        'anclaNegativa': 0,
+      });
+    }
+    expect((exactitud['fechaNacimiento'] as Map)['lectura'], {
+      'evaluados': 1,
+      'correctos': 1,
+      'porcentaje': 100.0,
+    });
+    // Asignación medida por separado: campos ausentes quedan sinValor.
+    expect((exactitud['curp'] as Map)['asignacion'], {
+      'asignado': 0,
+      'sinValor': 1,
+      'anclaNegativa': 0,
     });
     expect(jsonEncode(report), isNot(contains('PRUEBA')));
+    expect(await details.exists(), isTrue);
+  });
+
+  test('fixture encabezado en zona de nombre termina en REVISAR (T08)',
+      () async {
+    final input = Directory(p.join(scratch.path, 'encabezado'));
+    await input.create();
+    await File(p.join(input.path, 'fixture.png')).writeAsBytes(
+      encodeSyntheticFixture(SyntheticFixtureKind.encabezadoEnNombre),
+    );
+    final details = File(p.join(scratch.path, 'encabezado_details.jsonl'));
+
+    final report = await runSyntheticHarness(
+      inputDirectory: input,
+      detailsFile: details,
+    );
+
+    expect(report['estados'], {'LISTO': 0, 'REVISAR': 1, 'PENDIENTE': 0});
+    expect(report['motivosRevision'], {'OCR_BAJA_CONFIANZA': 1});
+    // El encabezado fijo jamás aparece como valor en el reporte agregado.
+    expect(jsonEncode(report), isNot(contains('INSTITUTO')));
     expect(await details.exists(), isTrue);
   });
 

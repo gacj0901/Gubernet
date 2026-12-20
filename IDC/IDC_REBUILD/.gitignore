@@ -55,3 +55,21 @@ android/key.properties
 
 # Widget Preview related
 .widget_preview/
+
+# Local backups, harness outputs and local data — never commit.
+# Excel backups are generated at runtime (tmp+rename); keep only code/tests.
+**/respaldo_local*.xlsx
+**/respaldo_local*.xlsx.tmp
+**/*.xlsx
+**/*.xls
+# Harness / tool outputs that may contain record data.
+**/*harness*out*.json
+**/harness_output*.json
+**/idc_harness_output*.json
+# Local databases / stores.
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+# Local run folders under the project.
+/tool/out/
+/tool/output/

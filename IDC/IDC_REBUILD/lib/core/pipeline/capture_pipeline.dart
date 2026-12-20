@@ -9,8 +9,9 @@ const double defaultOcrConfidenceThreshold = 0.70;
 
 class NormalizedPoint {
   NormalizedPoint(this.x, this.y) {
-    if (x < 0 || x > 1 || y < 0 || y > 1) {
-      throw ArgumentError('Las coordenadas deben estar entre 0 y 1.');
+    if (!x.isFinite || !y.isFinite || x < 0 || x > 1 || y < 0 || y > 1) {
+      throw ArgumentError(
+          'Las coordenadas deben ser finitas y estar entre 0 y 1.');
     }
   }
 
@@ -28,16 +29,48 @@ class NormalizedQuadrilateral {
   }) {
     final points = [topLeft, topRight, bottomRight, bottomLeft];
     final crosses = <double>[];
+    var twiceArea = 0.0;
     for (var index = 0; index < points.length; index++) {
       final a = points[index];
       final b = points[(index + 1) % points.length];
       final c = points[(index + 2) % points.length];
-      crosses.add((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x));
+      final edgeX = b.x - a.x;
+      final edgeY = b.y - a.y;
+      if (edgeX * edgeX + edgeY * edgeY < 1e-12) {
+        throw ArgumentError('Las esquinas no pueden coincidir.');
+      }
+      crosses.add(edgeX * (c.y - b.y) - edgeY * (c.x - b.x));
+      twiceArea += a.x * b.y - a.y * b.x;
     }
-    if (crosses.any((value) => value.abs() < 1e-9) ||
+    if (twiceArea.abs() < 1e-8 ||
+        crosses.any((value) => value.abs() < 1e-9) ||
         crosses.any((value) => value.isNegative) &&
             crosses.any((value) => !value.isNegative)) {
-      throw ArgumentError('Las esquinas deben formar un cuadrilátero convexo.');
+      throw ArgumentError(
+        'Las esquinas deben formar un cuadrilátero convexo no degenerado.',
+      );
+    }
+  }
+
+  factory NormalizedQuadrilateral.fromPoints(List<NormalizedPoint> points) {
+    if (points.length != 4) {
+      throw ArgumentError.value(points.length, 'points', 'Deben ser cuatro.');
+    }
+    return NormalizedQuadrilateral(
+      topLeft: points[0],
+      topRight: points[1],
+      bottomRight: points[2],
+      bottomLeft: points[3],
+    );
+  }
+
+  static NormalizedQuadrilateral? tryFromPoints(
+    List<NormalizedPoint> points,
+  ) {
+    try {
+      return NormalizedQuadrilateral.fromPoints(points);
+    } on ArgumentError {
+      return null;
     }
   }
 
@@ -68,15 +101,72 @@ class DetectedQuadrilateral {
   final double confidence;
 }
 
+class OcrBlockRect {
+  const OcrBlockRect({
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+  })  : assert(
+          left >= 0 &&
+              left <= 1 &&
+              top >= 0 &&
+              top <= 1 &&
+              width >= 0 &&
+              width <= 1 &&
+              height >= 0 &&
+              height <= 1,
+          'La geometría del bloque debe estar entre 0 y 1.',
+        );
+
+  final double left;
+  final double top;
+  final double width;
+  final double height;
+
+  double get right => left + width;
+  double get bottom => top + height;
+  double get centerX => left + width / 2;
+  double get centerY => top + height / 2;
+
+  bool containsPoint(double x, double y) =>
+      x >= left && x <= right && y >= top && y <= bottom;
+}
+
 class OcrTextBlock {
-  OcrTextBlock({required this.text, required this.confidence}) {
+  OcrTextBlock({
+    required this.text,
+    required this.confidence,
+    this.rect,
+  }) {
     if (confidence < 0 || confidence > 1) {
       throw ArgumentError.value(confidence, 'confidence');
+    }
+    final geometry = rect;
+    if (geometry != null) {
+      for (final value in [
+        geometry.left,
+        geometry.top,
+        geometry.width,
+        geometry.height,
+      ]) {
+        if (value.isNaN || value < 0 || value > 1) {
+          throw ArgumentError.value(
+            value,
+            null,
+            'La geometría del bloque debe estar entre 0 y 1.',
+          );
+        }
+      }
     }
   }
 
   final String text;
   final double confidence;
+
+  /// Geometría normalizada del bloque sobre la credencial digitalizada
+  /// (0-1). Nula cuando el motor OCR no expone posición.
+  final OcrBlockRect? rect;
 }
 
 class OcrRecognition {
@@ -100,14 +190,29 @@ class OcrRecognition {
   String get text => blocks.map((block) => block.text).join('\n');
 }
 
+/// Estado de asignación de un campo por el parser por zonas relativas.
+enum FieldAssignment { asignado, sinValor, anclaNegativa }
+
 class ParsedCaptureFields {
   ParsedCaptureFields({
     required this.values,
     required Map<String, double> confidenceByField,
-  }) : confidenceByField = Map.unmodifiable(confidenceByField);
+    Map<String, FieldAssignment> assignmentByField = const {},
+    Set<String> derivedFields = const {},
+  })  : confidenceByField = Map.unmodifiable(confidenceByField),
+        assignmentByField = Map.unmodifiable(assignmentByField),
+        derivedFields = Set.unmodifiable(derivedFields);
 
   final OcrFieldParserResult values;
   final Map<String, double> confidenceByField;
+
+  /// Lectura (confianza) y asignación se miden por separado: esta mapa
+  /// registra el estado de asignación por zona de cada campo.
+  final Map<String, FieldAssignment> assignmentByField;
+
+  /// Campos atenuados (derivados de CURP o de catálogo): nunca se cuentan
+  /// como valores capturados.
+  final Set<String> derivedFields;
 }
 
 class CaptureContext {
@@ -148,6 +253,31 @@ class CapturePreview {
   Uint8List get originalImage => Uint8List.fromList(_originalImage);
   Uint8List get previewImage => Uint8List.fromList(_previewImage);
   bool get detected => automaticDetection != null;
+  bool get hasDigitalization => corners != null;
+
+  /// Re-rectifica siempre desde la captura original, nunca desde la salida
+  /// digitalizada anterior. No ejecuta OCR ni modifica los bytes originales.
+  Future<CapturePreview> rectifyFromOriginal(
+    IRectificador rectifier,
+    NormalizedQuadrilateral corners,
+  ) async {
+    final rectified = await rectifier.rectify(
+      Uint8List.fromList(_originalImage),
+      corners,
+      outputWidth: captureCanvasWidth,
+      outputHeight: captureCanvasHeight,
+    );
+    if (rectified.isEmpty) {
+      throw StateError('El rectificador devolvió una imagen vacía.');
+    }
+    return CapturePreview._(
+      originalImage: _originalImage,
+      previewImage: rectified,
+      corners: corners,
+      automaticDetection: automaticDetection,
+      usedManualCorners: true,
+    );
+  }
 }
 
 class CaptureValidation {
@@ -275,6 +405,7 @@ class OcrFieldParserAdapter implements IParserCampos {
     addConfidence('cp', values.cp);
     addConfidence('seccion', values.seccion);
     addConfidence('municipio', values.municipio);
+    addConfidence('telefono', values.telefono);
 
     return ParsedCaptureFields(
       values: values,
@@ -323,15 +454,27 @@ class ContractCaptureValidator implements IValidador {
       reasons.add(MotivoRevision.duplicadoPosible);
     }
 
-    final extractedCount = _extractedFieldCount(fields.values);
-    final fieldConfidenceIncomplete =
-        fields.confidenceByField.length < extractedCount;
-    final anyFieldBelowThreshold = fields.confidenceByField.values
-        .any((confidence) => confidence < minimumOcrConfidence);
+    _validateFieldValues(fields.values, reasons);
+
+    // Anclas negativas (encabezados del documento o etiquetas de campo)
+    // leídas como valor: el campo queda sin valor y dudoso.
+    final anchorRejected = fields.assignmentByField.values
+        .any((assignment) => assignment == FieldAssignment.anclaNegativa);
+
+    final capturedKeys = _capturedFieldKeys(fields);
+    final missingConfidence = capturedKeys.any(
+      (key) =>
+          !fields.confidenceByField.containsKey(key) ||
+          fields.confidenceByField[key]! < minimumOcrConfidence,
+    );
+    final identityIncomplete = _isBlank(fields.values.nombre) ||
+        _isBlank(fields.values.paterno) ||
+        _isBlank(fields.values.materno);
     if (recognitionConfidence < minimumOcrConfidence ||
-        extractedCount == 0 ||
-        fieldConfidenceIncomplete ||
-        anyFieldBelowThreshold) {
+        capturedKeys.isEmpty ||
+        missingConfidence ||
+        identityIncomplete ||
+        anchorRejected) {
       reasons.add(MotivoRevision.ocrBajaConfianza);
     }
 
@@ -341,53 +484,97 @@ class ContractCaptureValidator implements IValidador {
     );
   }
 
-  int _extractedFieldCount(OcrFieldParserResult values) {
-    final textValues = [
-      values.nombre,
-      values.paterno,
-      values.materno,
-      values.curp,
-      values.claveElector,
-      values.calle,
-      values.numeroDomicilio,
-      values.colonia,
-      values.cp,
-      values.seccion,
-      values.municipio,
-    ];
-    return textValues
-            .where((value) => value != null && value.trim().isNotEmpty)
-            .length +
-        (values.birthDate == null ? 0 : 1);
+  static bool _isBlank(String? value) => value == null || value.trim().isEmpty;
+
+  static final RegExp _curpStructure =
+      RegExp(r'^[A-Z]{4}[0-9]{6}[A-Z]{6}[A-Z0-9][0-9]$');
+  static final RegExp _electorStructure = RegExp(r'^[A-Z0-9]{18}$');
+  static final RegExp _seccionStructure = RegExp(r'^[0-9]{1,4}$');
+  static final RegExp _cpStructure = RegExp(r'^[0-9]{5}$');
+  static final RegExp _telefonoStructure = RegExp(r'^[0-9]{10}$');
+
+  /// Validaciones con motivos cerrados. Se aplican solo cuando el campo
+  /// existe: la ausencia no invalida (los campos opcionales no inventan
+  /// datos), pero la falta de identidad dudosa se marca aparte abajo.
+  void _validateFieldValues(
+    OcrFieldParserResult values,
+    Set<MotivoRevision> reasons,
+  ) {
+    final curp = values.curp?.trim().toUpperCase();
+    if (curp != null &&
+        curp.isNotEmpty &&
+        (curp.length != 18 ||
+            !_curpStructure.hasMatch(curp) ||
+            !curpCheckDigitValid(curp))) {
+      reasons.add(MotivoRevision.curpInvalida);
+    }
+    final elector = values.claveElector?.trim().toUpperCase();
+    if (elector != null &&
+        elector.isNotEmpty &&
+        !_electorStructure.hasMatch(elector)) {
+      reasons.add(MotivoRevision.claveElectorInvalida);
+    }
+    final seccion = values.seccion?.trim();
+    if (seccion != null &&
+        seccion.isNotEmpty &&
+        !_seccionStructure.hasMatch(seccion)) {
+      reasons.add(MotivoRevision.seccionInvalida);
+    }
+    final cp = values.cp?.trim();
+    if (cp != null && cp.isNotEmpty && !_cpStructure.hasMatch(cp)) {
+      reasons.add(MotivoRevision.cpInvalido);
+    }
+    final telefono = values.telefono?.trim();
+    if (telefono != null &&
+        telefono.isNotEmpty &&
+        !_telefonoStructure.hasMatch(telefono)) {
+      reasons.add(MotivoRevision.telefonoInvalido);
+    }
+  }
+
+  /// Claves de campos capturados del documento, excluyendo los derivados
+  /// de CURP o de catálogo (atenuados, no capturados).
+  Set<String> _capturedFieldKeys(ParsedCaptureFields fields) {
+    final values = fields.values;
+    final candidates = <String, String?>{
+      'nombre': values.nombre,
+      'paterno': values.paterno,
+      'materno': values.materno,
+      'curp': values.curp,
+      'claveElector': values.claveElector,
+      'calle': values.calle,
+      'numeroDomicilio': values.numeroDomicilio,
+      'colonia': values.colonia,
+      'cp': values.cp,
+      'seccion': values.seccion,
+      'municipio': values.municipio,
+      'telefono': values.telefono,
+      'fechaNacimiento': null,
+    };
+    if (values.birthDate != null) candidates['fechaNacimiento'] = '1';
+    return candidates.entries
+        .where((entry) =>
+            entry.key == 'fechaNacimiento'
+                ? entry.value != null
+                : !_isBlank(entry.value))
+        .where((entry) => !fields.derivedFields.contains(entry.key))
+        .map((entry) => entry.key)
+        .toSet();
   }
 }
 
-class CapturePipeline {
-  const CapturePipeline({
+/// Prepara digitalizaciones sin requerir OCR, parser ni almacenamiento.
+class CapturePreviewBuilder {
+  const CapturePreviewBuilder({
     required IDetectorMargenes detector,
     required IRectificador rectifier,
-    required IOcrEngine ocr,
-    required IParserCampos parser,
-    required IValidador validator,
-    required IRepositorioLocal repository,
-    this.ocrFallbackThreshold = defaultOcrConfidenceThreshold,
   })  : _detector = detector,
-        _rectifier = rectifier,
-        _ocr = ocr,
-        _parser = parser,
-        _validator = validator,
-        _repository = repository;
+        _rectifier = rectifier;
 
   final IDetectorMargenes _detector;
   final IRectificador _rectifier;
-  final IOcrEngine _ocr;
-  final IParserCampos _parser;
-  final IValidador _validator;
-  final IRepositorioLocal _repository;
-  final double ocrFallbackThreshold;
 
-  /// Detects/rectifies for preview only; OCR is deliberately not run here.
-  Future<CapturePreview> preparePreview(
+  Future<CapturePreview> prepare(
     Uint8List originalImage, {
     NormalizedQuadrilateral? manualCorners,
   }) async {
@@ -422,6 +609,44 @@ class CapturePipeline {
       usedManualCorners: manualCorners != null,
     );
   }
+}
+
+class CapturePipeline {
+  const CapturePipeline({
+    required IDetectorMargenes detector,
+    required IRectificador rectifier,
+    required IOcrEngine ocr,
+    required IParserCampos parser,
+    required IValidador validator,
+    required IRepositorioLocal repository,
+    this.ocrFallbackThreshold = defaultOcrConfidenceThreshold,
+  })  : _detector = detector,
+        _rectifier = rectifier,
+        _ocr = ocr,
+        _parser = parser,
+        _validator = validator,
+        _repository = repository;
+
+  final IDetectorMargenes _detector;
+  final IRectificador _rectifier;
+  final IOcrEngine _ocr;
+  final IParserCampos _parser;
+  final IValidador _validator;
+  final IRepositorioLocal _repository;
+  final double ocrFallbackThreshold;
+
+  static bool _isBlank(String? value) =>
+      value == null || value.trim().isEmpty;
+
+  /// Detects/rectifies for preview only; OCR is deliberately not run here.
+  Future<CapturePreview> preparePreview(
+    Uint8List originalImage, {
+    NormalizedQuadrilateral? manualCorners,
+  }) =>
+      CapturePreviewBuilder(
+        detector: _detector,
+        rectifier: _rectifier,
+      ).prepare(originalImage, manualCorners: manualCorners);
 
   /// OCR and saving happen only after the operator accepts the preview.
   Future<IdcRecord> acceptPreview(
@@ -432,6 +657,23 @@ class CapturePipeline {
     if (!accepted) {
       throw StateError(
           'La vista previa debe aceptarse antes de extraer datos.');
+    }
+    final draft = await prepareDraft(preview, context: context);
+    return _repository.savePending(draft);
+  }
+
+  /// T09a: extracción sin guardar. Ejecuta OCR, respaldo por campo,
+  /// chequeo de duplicados, validación y armado del borrador
+  /// [CaptureRecordDraft]. No persiste nada: `acceptPreview` la usa y
+  /// guarda el resultado, y el formulario consume el mismo draft.
+  Future<CaptureRecordDraft> prepareDraft(
+    CapturePreview preview, {
+    required CaptureContext context,
+  }) async {
+    if (!preview.hasDigitalization) {
+      throw StateError(
+        'Ajusta y aplica las esquinas antes de aceptar la vista previa.',
+      );
     }
 
     var recognition = await _ocr.recognize(preview._previewImage);
@@ -446,7 +688,24 @@ class CapturePipeline {
       }
     }
 
-    final fields = _parser.parse(recognition);
+    var fields = _parser.parse(recognition);
+
+    // Respaldo por campo (contrato 03, paso 5): si un campo textual quedó
+    // sin asignar, con ancla negativa o con confianza bajo el umbral, se
+    // relee del ORIGINAL y se sustituye solo ese campo si mejora la
+    // lectura. Nunca se inventa: sin respaldo, el campo queda dudoso.
+    if (!previewIsOriginal) {
+      final weakKeys = _weakFieldKeys(fields);
+      if (weakKeys.isNotEmpty) {
+        final originalRecognition =
+            await _ocr.recognize(preview._originalImage);
+        if (originalRecognition.blocks.isNotEmpty) {
+          final originalFields = _parser.parse(originalRecognition);
+          fields = _mergeFieldRescue(fields, originalFields, weakKeys);
+        }
+      }
+    }
+
     final duplicateMatch = await _repository.checkDuplicate(context, fields);
     if (duplicateMatch == PipelineDuplicateMatch.exact) {
       throw StateError(
@@ -459,7 +718,7 @@ class CapturePipeline {
       usedManualCorners: preview.usedManualCorners,
       duplicateMatch: duplicateMatch,
     );
-    final draft = CaptureRecordDraft(
+    return CaptureRecordDraft(
       context: context,
       fields: fields,
       validation: validation,
@@ -469,7 +728,6 @@ class CapturePipeline {
       detected: preview.detected,
       usedManualCorners: preview.usedManualCorners,
     );
-    return _repository.savePending(draft);
   }
 
   bool _sameBytes(Uint8List left, Uint8List right) {
@@ -478,5 +736,154 @@ class CapturePipeline {
       if (left[index] != right[index]) return false;
     }
     return true;
+  }
+
+  static const Set<String> _rescuableKeys = <String>{
+    'nombre',
+    'paterno',
+    'materno',
+    'curp',
+    'claveElector',
+    'calle',
+    'numeroDomicilio',
+    'colonia',
+    'cp',
+    'seccion',
+    'municipio',
+    'telefono',
+  };
+
+  Set<String> _weakFieldKeys(ParsedCaptureFields fields) {
+    final weak = <String>{};
+    for (final key in _rescuableKeys) {
+      final assignment = fields.assignmentByField[key];
+      final confidence = fields.confidenceByField[key];
+      final hasValue = switch (key) {
+        'nombre' => !_isBlank(fields.values.nombre),
+        'paterno' => !_isBlank(fields.values.paterno),
+        'materno' => !_isBlank(fields.values.materno),
+        'curp' => !_isBlank(fields.values.curp),
+        'claveElector' => !_isBlank(fields.values.claveElector),
+        'calle' => !_isBlank(fields.values.calle),
+        'numeroDomicilio' => !_isBlank(fields.values.numeroDomicilio),
+        'colonia' => !_isBlank(fields.values.colonia),
+        'cp' => !_isBlank(fields.values.cp),
+        'seccion' => !_isBlank(fields.values.seccion),
+        'municipio' => !_isBlank(fields.values.municipio),
+        'telefono' => !_isBlank(fields.values.telefono),
+        _ => false,
+      };
+      if (assignment != null &&
+          (assignment == FieldAssignment.anclaNegativa ||
+              (assignment == FieldAssignment.sinValor && hasValue))) {
+        weak.add(key);
+      } else if (hasValue && (confidence == null || confidence < ocrFallbackThreshold)) {
+        weak.add(key);
+      }
+    }
+    return weak;
+  }
+
+  static String? _valueOf(ParsedCaptureFields fields, String key) {
+    switch (key) {
+      case 'nombre':
+        return fields.values.nombre;
+      case 'paterno':
+        return fields.values.paterno;
+      case 'materno':
+        return fields.values.materno;
+      case 'curp':
+        return fields.values.curp;
+      case 'claveElector':
+        return fields.values.claveElector;
+      case 'calle':
+        return fields.values.calle;
+      case 'numeroDomicilio':
+        return fields.values.numeroDomicilio;
+      case 'colonia':
+        return fields.values.colonia;
+      case 'cp':
+        return fields.values.cp;
+      case 'seccion':
+        return fields.values.seccion;
+      case 'municipio':
+        return fields.values.municipio;
+      case 'telefono':
+        return fields.values.telefono;
+    }
+    return null;
+  }
+
+  ParsedCaptureFields _mergeFieldRescue(
+    ParsedCaptureFields digitalized,
+    ParsedCaptureFields original,
+    Set<String> weakKeys,
+  ) {
+    final replaced = <String, String?>{};
+    final confidence = Map<String, double>.of(digitalized.confidenceByField);
+    final assignment =
+        Map<String, FieldAssignment>.of(digitalized.assignmentByField);
+
+    for (final key in weakKeys) {
+      final originalValue = _valueOf(original, key);
+      final originalUsable =
+          original.assignmentByField[key] == FieldAssignment.asignado &&
+              originalValue != null &&
+              originalValue.trim().isNotEmpty;
+      if (!originalUsable) continue; // sin respaldo: el campo queda dudoso
+      final digitalValue = _valueOf(digitalized, key);
+      final digitalConfidence = digitalized.confidenceByField[key];
+      final originalConfidence = original.confidenceByField[key];
+      final digitalBetter = digitalValue != null &&
+          digitalValue.trim().isNotEmpty &&
+          digitalConfidence != null &&
+          (originalConfidence == null ||
+              digitalConfidence >= originalConfidence);
+      if (digitalBetter) continue;
+      replaced[key] = originalValue;
+      if (originalConfidence != null) confidence[key] = originalConfidence;
+      assignment[key] = FieldAssignment.asignado;
+    }
+
+    String? pick(String key, String? digitalValue) =>
+        replaced.containsKey(key) ? replaced[key] : digitalValue;
+
+    final curp = pick('curp', digitalized.values.curp);
+    final derived = <String>{};
+    DateTime? birthDate = digitalized.values.birthDate;
+    if (birthDate == null && curp != null) {
+      birthDate = OcrFieldParser.birthDateFromCurp(curp);
+      if (birthDate != null) derived.add('fechaNacimiento');
+    }
+    final estadoNacimiento = curp == null
+        ? null
+        : OcrFieldParser.estadoNacimientoDesdeCurp(curp);
+    if (estadoNacimiento != null) derived.add('estadoNacimiento');
+
+    final values = OcrFieldParserResult(
+      nombre: pick('nombre', digitalized.values.nombre),
+      paterno: pick('paterno', digitalized.values.paterno),
+      materno: pick('materno', digitalized.values.materno),
+      curp: curp,
+      claveElector: pick('claveElector', digitalized.values.claveElector),
+      birthDate: birthDate,
+      calle: pick('calle', digitalized.values.calle),
+      numeroDomicilio:
+          pick('numeroDomicilio', digitalized.values.numeroDomicilio),
+      colonia: pick('colonia', digitalized.values.colonia),
+      cp: pick('cp', digitalized.values.cp),
+      seccion: pick('seccion', digitalized.values.seccion),
+      municipio: pick('municipio', digitalized.values.municipio),
+      telefono: pick('telefono', digitalized.values.telefono),
+      estadoNacimiento: estadoNacimiento,
+      derivedFields: derived,
+    );
+
+    return ParsedCaptureFields(
+      values: values,
+      confidenceByField: confidence,
+      assignmentByField: assignment,
+      derivedFields: derived,
+    );
   }
 }

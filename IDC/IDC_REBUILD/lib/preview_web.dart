@@ -3,6 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'core/models/idc_record.dart';
+import 'core/pipeline/capture_pipeline.dart';
+import 'core/pipeline/luminance_margin_detector.dart';
+import 'core/pipeline/perspective_rectifier.dart';
+import 'features/capture/digitalization_preview.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -71,10 +75,19 @@ class _PreviewBootstrapState extends State<_PreviewBootstrap> {
 }
 
 class _PreviewImage {
-  const _PreviewImage(this.bytes, this.origin, {this.synthetic = false});
+  const _PreviewImage(
+    this.bytes,
+    this.origin, {
+    this.synthetic = false,
+    this.digitalizedBytes,
+  });
+
   final Uint8List bytes;
   final OrigenCaptura origin;
   final bool synthetic;
+  final Uint8List? digitalizedBytes;
+
+  Uint8List get displayBytes => digitalizedBytes ?? bytes;
 }
 
 class _Home extends StatefulWidget {
@@ -319,92 +332,86 @@ class _ReviewPage extends StatefulWidget {
 }
 
 class _ReviewPageState extends State<_ReviewPage> {
-  bool _adjusting = false;
+  static const _rectifier = PerspectiveRectifier();
+  late final _builder = CapturePreviewBuilder(
+    detector: LuminanceMarginDetector(),
+    rectifier: _rectifier,
+  );
+
+  CapturePreview? _preview;
+  String? _error;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Vista previa digitalizada')),
-        body: SafeArea(
-            child: Column(children: [
-          Expanded(
-              child: Container(
-            color: Colors.black,
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            child: Center(
-                child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 700),
-              child: Stack(fit: StackFit.expand, children: [
-                Image.memory(widget.image.bytes, fit: BoxFit.contain),
-                if (_adjusting) const _AdjustmentOverlay(),
-              ]),
-            )),
-          )),
-          if (widget.image.synthetic)
-            const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: Text('Imagen ficticia de prueba')),
-          Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(children: [
-                Row(children: [
-                  Expanded(
-                      child: OutlinedButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Repetir'))),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: OutlinedButton.icon(
-                    onPressed: () => setState(() => _adjusting = !_adjusting),
-                    icon: const Icon(Icons.crop_rotate),
-                    label:
-                        Text(_adjusting ? 'Listo ajuste' : 'Ajustar esquinas'),
-                  )),
-                ]),
-                const SizedBox(height: 8),
-                SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () => Navigator.pop(context, widget.image),
-                      icon: const Icon(Icons.check),
-                      label: const Text('Aceptar y continuar'),
-                    )),
-              ])),
-        ])),
-      );
-}
+  void initState() {
+    super.initState();
+    _prepare();
+  }
 
-class _AdjustmentOverlay extends StatelessWidget {
-  const _AdjustmentOverlay();
-
-  @override
-  Widget build(BuildContext context) =>
-      IgnorePointer(child: CustomPaint(painter: _GuidePainter()));
-}
-
-class _GuidePainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFFFF5F42)
-      ..strokeWidth = 3
-      ..style = PaintingStyle.stroke;
-    final rect = Rect.fromLTWH(size.width * .06, size.height * .06,
-        size.width * .88, size.height * .88);
-    canvas.drawRect(rect, paint);
-    final dot = Paint()..color = const Color(0xFFFF5F42);
-    for (final point in [
-      rect.topLeft,
-      rect.topRight,
-      rect.bottomRight,
-      rect.bottomLeft
-    ]) {
-      canvas.drawCircle(point, 8, dot);
+  Future<void> _prepare() async {
+    try {
+      final preview = await _builder.prepare(widget.image.bytes);
+      if (mounted) setState(() => _preview = preview);
+    } on Object {
+      if (mounted) {
+        setState(() => _error = 'No se pudo digitalizar esta imagen.');
+      }
     }
   }
 
+  void _accept(DigitalizationAcceptance accepted) {
+    Navigator.of(context).pop(
+      _PreviewImage(
+        widget.image.bytes,
+        widget.image.origin,
+        synthetic: widget.image.synthetic,
+        digitalizedBytes: accepted.front.previewImage,
+      ),
+    );
+  }
+
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  Widget build(BuildContext context) {
+    final preview = _preview;
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Vista previa digitalizada'),
+            if (widget.image.synthetic)
+              const Text(
+                'Imagen ficticia de prueba',
+                style: TextStyle(fontSize: 12),
+              ),
+          ],
+        ),
+      ),
+      body: SafeArea(
+        child: preview != null
+            ? DigitalizationPreview(
+                front: preview,
+                rectifier: _rectifier,
+                onAccept: _accept,
+                onRepeat: (_) => Navigator.of(context).pop(),
+              )
+            : Center(
+                child: _error == null
+                    ? const CircularProgressIndicator()
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(_error!),
+                          const SizedBox(height: 12),
+                          OutlinedButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: const Text('Repetir'),
+                          ),
+                        ],
+                      ),
+              ),
+      ),
+    );
+  }
 }
 
 class _FormPage extends StatefulWidget {
@@ -547,7 +554,7 @@ class _FormPageState extends State<_FormPage> {
                     ])),
                     Expanded(
                         child: Column(children: [
-                      Image.memory(widget.image.bytes,
+                      Image.memory(widget.image.displayBytes,
                           height: 100, fit: BoxFit.contain),
                       const Text('Vista previa')
                     ])),

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:idc_rebuild/core/models/idc_record.dart';
 import 'package:idc_rebuild/core/ocr/ocr_field_parser.dart';
 import 'package:idc_rebuild/core/pipeline/capture_pipeline.dart';
+import 'package:idc_rebuild/core/ocr/zone_field_parser.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
@@ -23,13 +24,14 @@ const _imageExtensions = {
 };
 
 /// These one-pixel PNG fixtures exercise the CLI without any real records.
-enum SyntheticFixtureKind { listo, sinDeteccion, ocrBaja }
+enum SyntheticFixtureKind { listo, sinDeteccion, ocrBaja, encabezadoEnNombre }
 
 Uint8List encodeSyntheticFixture(SyntheticFixtureKind kind) {
   final pixel = switch (kind) {
     SyntheticFixtureKind.listo => const [17, 34, 51],
     SyntheticFixtureKind.sinDeteccion => const [68, 85, 102],
     SyntheticFixtureKind.ocrBaja => const [119, 136, 153],
+    SyntheticFixtureKind.encabezadoEnNombre => const [34, 51, 17],
   };
   final fixture = img.Image(width: 1, height: 1)
     ..setPixelRgb(0, 0, pixel[0], pixel[1], pixel[2]);
@@ -80,7 +82,7 @@ Future<Map<String, Object?>> runSyntheticHarness({
     detector: const _SyntheticDetector(),
     rectifier: const _SyntheticRectifier(),
     ocr: ocr,
-    parser: const OcrFieldParserAdapter(),
+    parser: const ZoneOcrFieldParser(),
     validator: const ContractCaptureValidator(),
     repository: repository,
   );
@@ -108,7 +110,15 @@ Future<Map<String, Object?>> runSyntheticHarness({
       }
       final caseHash = sha256.convert(bytes).toString();
       try {
-        final preview = await pipeline.preparePreview(bytes);
+        var preview = await pipeline.preparePreview(bytes);
+        if (!preview.hasDigitalization) {
+          // Simula el ajuste manual obligatorio de T07 antes de aceptar; no se
+          // permite extraer OCR directamente de una captura sin digitalizar.
+          preview = await preview.rectifyFromOriginal(
+            const _SyntheticRectifier(),
+            _SyntheticDetector._corners,
+          );
+        }
         final record = await pipeline.acceptPreview(
           preview,
           accepted: true,
@@ -155,12 +165,30 @@ Future<Map<String, Object?>> runSyntheticHarness({
           }
         }
 
+        // Asignación por campo, medida aparte de la lectura.
+        for (final assignment in draft.fields.assignmentByField.entries) {
+          final metric = fieldAccuracy.putIfAbsent(
+            assignment.key,
+            _FieldAccuracy.new,
+          );
+          metric.assignments.update(
+            assignment.value.name,
+            (count) => count + 1,
+            ifAbsent: () => 1,
+          );
+        }
+
         detailSink.writeln(jsonEncode({
           'sha256': caseHash,
           'detectado': preview.detected,
           'rectificado': preview.corners != null,
           'confianzaOcr': draft.recognition.confidence,
           'campos': fieldValues,
+          'asignacionPorCampo': {
+            for (final assignment
+                in draft.fields.assignmentByField.entries)
+              assignment.key: assignment.value.name,
+          },
           'estado': record.estado.code,
           'motivosRevision':
               record.motivosRevision.map((reason) => reason.code).toList(),
@@ -210,14 +238,17 @@ Future<Map<String, Object?>> runSyntheticHarness({
     },
   };
   if (truth != null) {
-    report['exactitudOcrPorCampo'] = {
+    report['exactitudPorCampo'] = {
       for (final entry
           in fieldAccuracy.entries.toList()
             ..sort((a, b) => a.key.compareTo(b.key)))
         entry.key: {
-          'evaluados': entry.value.evaluated,
-          'correctos': entry.value.correct,
-          'porcentaje': _percent(entry.value.correct, entry.value.evaluated),
+          'lectura': {
+            'evaluados': entry.value.evaluated,
+            'correctos': entry.value.correct,
+            'porcentaje': _percent(entry.value.correct, entry.value.evaluated),
+          },
+          'asignacion': Map.of(entry.value.assignments),
         },
     };
   }
@@ -330,6 +361,44 @@ class _SyntheticOcrEngine implements IOcrEngine {
   @override
   Future<OcrRecognition> recognize(Uint8List imageBytes) async {
     final kind = _fixtureKind(imageBytes);
+    if (kind == SyntheticFixtureKind.encabezadoEnNombre) {
+      // Fixture T08: el OCR falso devuelve el encabezado fijo en la zona del
+      // nombre (con geometría); el parser por zonas debe marcar ancla
+      // negativa -> REVISAR, jamás guardar el encabezado como nombre.
+      final blocks = [
+        OcrTextBlock(
+          text: 'INSTITUTO NACIONAL ELECTORAL',
+          confidence: 0.97,
+          rect: OcrBlockRect(left: 0.10, top: 0.02, width: 0.70, height: 0.05),
+        ),
+        OcrTextBlock(
+          text: 'NOMBRE: INSTITUTO NACIONAL ELECTORAL',
+          confidence: 0.97,
+          rect: OcrBlockRect(left: 0.05, top: 0.20, width: 0.45, height: 0.04),
+        ),
+        OcrTextBlock(
+          text: 'APELLIDO PATERNO: SINTETICO',
+          confidence: 0.97,
+          rect: OcrBlockRect(left: 0.05, top: 0.26, width: 0.45, height: 0.04),
+        ),
+        OcrTextBlock(
+          text: 'APELLIDO MATERNO: FICTICIO',
+          confidence: 0.97,
+          rect: OcrBlockRect(left: 0.05, top: 0.32, width: 0.45, height: 0.04),
+        ),
+        OcrTextBlock(
+          text: 'CURP: GOMS900410HDFZRS04',
+          confidence: 0.97,
+          rect: OcrBlockRect(left: 0.60, top: 0.20, width: 0.35, height: 0.04),
+        ),
+        OcrTextBlock(
+          text: 'FECHA DE NACIMIENTO: 10/04/1990',
+          confidence: 0.97,
+          rect: OcrBlockRect(left: 0.60, top: 0.26, width: 0.35, height: 0.04),
+        ),
+      ];
+      return OcrRecognition(blocks: blocks, confidence: 0.97);
+    }
     final confidence = kind == SyntheticFixtureKind.ocrBaja ? 0.35 : 0.98;
     const text = '''
 APELLIDO PATERNO: SINTETICO
@@ -395,6 +464,13 @@ class _HarnessRepository implements IRepositorioLocal {
 class _FieldAccuracy {
   int evaluated = 0;
   int correct = 0;
+
+  /// Asignación medida por separado de la lectura (contrato T08).
+  final Map<String, int> assignments = <String, int>{
+    'asignado': 0,
+    'sinValor': 0,
+    'anclaNegativa': 0,
+  };
 }
 
 Future<Map<String, Map<String, String>>> _loadTruth(File file) async {
@@ -473,6 +549,9 @@ SyntheticFixtureKind _fixtureKind(Uint8List bytes) {
     return SyntheticFixtureKind.sinDeteccion;
   }
   if (_sameRgb(rgb, const [119, 136, 153])) return SyntheticFixtureKind.ocrBaja;
+  if (_sameRgb(rgb, const [34, 51, 17])) {
+    return SyntheticFixtureKind.encabezadoEnNombre;
+  }
   throw const FormatException('Fixture sintético no reconocido.');
 }
 
