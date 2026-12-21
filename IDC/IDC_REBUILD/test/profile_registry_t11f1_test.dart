@@ -73,6 +73,97 @@ void main() {
       );
     });
 
+    test(
+      'perfil gubernet simulado obtiene su carpeta propia con la misma '
+      'estructura y cero mezcla con un perfil local',
+      () async {
+        final created = DateTime.utc(2026, 12, 21, 10);
+        final local =
+            await registry.register(layout, 'espacio-local', now: created);
+        // Simulado, sin red ni contraseña: solo el tipo en el registro.
+        final gubernet = await registry.register(
+          layout,
+          'usuario-gubernet',
+          type: LocalProfileType.gubernet,
+          now: created,
+        );
+        expect(local.type, LocalProfileType.local);
+        expect(gubernet.type, LocalProfileType.gubernet);
+
+        final profiles = await registry.list(layout);
+        expect(profiles.map((p) => p.identifier), [
+          'espacio-local',
+          'usuario-gubernet',
+        ]);
+        expect(profiles[0].type, LocalProfileType.local);
+        expect(profiles[1].type, LocalProfileType.gubernet);
+
+        final localDir = layout.profileDirectory('espacio-local');
+        final govDir = layout.profileDirectory('usuario-gubernet');
+        expect(localDir.path, isNot(govDir.path));
+        expect(await localDir.exists(), isTrue);
+        expect(await govDir.exists(), isTrue);
+
+        // Misma estructura canónica dentro de cada carpeta, sin importar
+        // el tipo: 01_PENDIENTES/ y 02_CORTES_ENVIADOS/.
+        expect(StorageLayout.pendingName, '01_PENDIENTES');
+        expect(StorageLayout.sentName, '02_CORTES_ENVIADOS');
+        for (final id in ['espacio-local', 'usuario-gubernet']) {
+          expect(await layout.profilePendingDirectory(id).exists(), isTrue,
+              reason: '$id debe tener sus pendientes propios');
+          expect(await layout.profileSentDirectory(id).exists(), isTrue,
+              reason: '$id debe tener sus enviados propios');
+          expect(
+            layout.profilePendingDirectory(id).path.replaceAll(r'\', '/'),
+            contains('profiles/$id/${StorageLayout.pendingName}'),
+          );
+          expect(
+            layout.profileSentDirectory(id).path.replaceAll(r'\', '/'),
+            contains('profiles/$id/${StorageLayout.sentName}'),
+          );
+        }
+
+        // Cero mezcla: un archivo en un perfil no aparece en el otro.
+        await File('${layout.profilePendingDirectory('espacio-local').path}'
+                '${Platform.pathSeparator}local.json')
+            .writeAsString('local');
+        await File('${layout.profilePendingDirectory('usuario-gubernet').path}'
+                '${Platform.pathSeparator}gov.json')
+            .writeAsString('gubernet');
+        await File('${layout.profileSentDirectory('usuario-gubernet').path}'
+                '${Platform.pathSeparator}gov-corte.json')
+            .writeAsString('gubernet');
+
+        expect(await registry.countEntries(layout, 'espacio-local'), 1);
+        expect(await registry.countEntries(layout, 'usuario-gubernet'), 2);
+        expect(
+          await File('${layout.profilePendingDirectory('espacio-local').path}'
+                  '${Platform.pathSeparator}local.json')
+              .readAsString(),
+          'local',
+        );
+        expect(
+          await File(
+                  '${layout.profilePendingDirectory('usuario-gubernet').path}'
+                  '${Platform.pathSeparator}local.json')
+              .exists(),
+          isFalse,
+        );
+        expect(
+          await File('${layout.profilePendingDirectory('espacio-local').path}'
+                  '${Platform.pathSeparator}gov.json')
+              .exists(),
+          isFalse,
+        );
+
+        final children = await layout.profilesRoot.list().toList();
+        expect(
+          children.map((e) => e.path.split(Platform.pathSeparator).last),
+          containsAll(['espacio-local', 'usuario-gubernet']),
+        );
+      },
+    );
+
     test('registrar conserva tipo local, fechas y último uso', () async {
       final created = DateTime.utc(2026, 12, 20, 8);
       final later = DateTime.utc(2026, 12, 21, 9, 30);

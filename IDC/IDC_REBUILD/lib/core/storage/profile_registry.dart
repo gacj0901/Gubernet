@@ -131,6 +131,8 @@ class ProfileRegistry {
       profiles.add(profile);
     }
     await layout.profileDirectory(id).create(recursive: true);
+    await layout.profilePendingDirectory(id).create(recursive: true);
+    await layout.profileSentDirectory(id).create(recursive: true);
     await _writeProfiles(layout, profiles);
     return profile;
   }

@@ -18,10 +18,15 @@ class StorageLayout {
   Directory get sent => Directory('${root.path}/$sentName');
   File get configFile => File('${root.path}/config.json');
 
-  /// Directorio con la carpeta de cada espacio local: `profiles/<id>/`.
+  /// Directorio con la carpeta de cada perfil: `profiles/<id>/`.
+  ///
+  /// Mismo layout para el identificador local de hoy y para un futuro
+  /// usuario Gubernet: la ruta no depende del tipo. Cada perfil cae en
+  /// su propio almacenamiento en el dispositivo, además del de la
+  /// plataforma, sin migración nueva de layout cuando ésta exista.
   Directory get profilesRoot => Directory('${root.path}/profiles');
 
-  /// Registro local de perfiles (identificador, tipo local, fechas).
+  /// Registro local de perfiles (identificador, tipo local/gubernet, fechas).
   File get profilesFile => File('${root.path}/profiles.json');
 
   /// Sesión persistida del perfil activo.
@@ -29,6 +34,14 @@ class StorageLayout {
 
   Directory profileDirectory(String identifier) =>
       Directory('${profilesRoot.path}/$identifier');
+
+  /// Pendientes del perfil: `profiles/<id>/01_PENDIENTES/`.
+  Directory profilePendingDirectory(String identifier) =>
+      Directory('${profileDirectory(identifier).path}/$pendingName');
+
+  /// Cortes enviados del perfil: `profiles/<id>/02_CORTES_ENVIADOS/`.
+  Directory profileSentDirectory(String identifier) =>
+      Directory('${profileDirectory(identifier).path}/$sentName');
 
   static Future<StorageLayout> initialize() async {
     final base = await getApplicationSupportDirectory();
