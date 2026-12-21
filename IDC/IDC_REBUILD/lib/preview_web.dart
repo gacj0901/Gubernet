@@ -7,6 +7,7 @@ import 'core/pipeline/capture_pipeline.dart';
 import 'core/pipeline/luminance_margin_detector.dart';
 import 'core/pipeline/perspective_rectifier.dart';
 import 'features/capture/digitalization_preview.dart';
+import 'ui/idc_tokens.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -14,27 +15,16 @@ void main() {
 }
 
 class PreviewWebApp extends StatelessWidget {
-  const PreviewWebApp({super.key});
+  const PreviewWebApp({this.leerOscuro, this.mostrarSplash = true, super.key});
+
+  final Future<bool> Function()? leerOscuro;
+  final bool mostrarSplash;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: 'ID-CAP · Preview web',
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFFFF5F42),
-            brightness: Brightness.light,
-          ).copyWith(
-              primary: const Color(0xFFFF5F42),
-              surface: const Color(0xFFE3DCDC)),
-          scaffoldBackgroundColor: const Color(0xFFE3DCDC),
-          appBarTheme: const AppBarTheme(
-            backgroundColor: Color(0xFF6EFF73),
-            foregroundColor: Color(0xFF263238),
-          ),
-        ),
-        home: const _PreviewBootstrap(),
+  Widget build(BuildContext context) => IdcAppGate(
+        leerOscuro: leerOscuro ?? IdcThemePill.leerOscuroGuardado,
+        mostrarSplash: mostrarSplash,
+        home: (_) => const _PreviewBootstrap(),
       );
 }
 
@@ -185,10 +175,12 @@ class _HomeState extends State<_Home> {
           Container(
             height: 220,
             decoration: BoxDecoration(
-                color: Colors.black, borderRadius: BorderRadius.circular(14)),
-            child: const Center(
+                color: IdcTokens.pantalla,
+                borderRadius: BorderRadius.circular(14)),
+            child: Center(
                 child: Icon(Icons.image_search_outlined,
-                    size: 44, color: Colors.white70)),
+                    size: 44,
+                    color: IdcTokens.sobreImagen.withValues(alpha: 0.7))),
           ),
           const SizedBox(height: 16),
           FilledButton.icon(
@@ -374,17 +366,9 @@ class _ReviewPageState extends State<_ReviewPage> {
     final preview = _preview;
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Vista previa digitalizada'),
-            if (widget.image.synthetic)
-              const Text(
-                'Imagen ficticia de prueba',
-                style: TextStyle(fontSize: 12),
-              ),
-          ],
-        ),
+        title: widget.image.synthetic
+            ? const Text('Imagen ficticia de prueba')
+            : const SizedBox.shrink(),
       ),
       body: SafeArea(
         child: preview != null

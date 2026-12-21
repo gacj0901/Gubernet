@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:idc_rebuild/core/pipeline/capture_pipeline.dart';
 import 'package:idc_rebuild/features/capture/digitalization_preview.dart';
+import 'package:idc_rebuild/ui/idc_tokens.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
@@ -371,11 +372,13 @@ Uint8List _displayedImage(WidgetTester tester) {
 
 Uint8List _previewBytes(CapturePreview preview) => preview.previewImage;
 
-FilledButton _applyButton(WidgetTester tester) => tester.widget<FilledButton>(
+IdcPrimaryButton _applyButton(WidgetTester tester) =>
+    tester.widget<IdcPrimaryButton>(
       find.byKey(const Key('digitalization-apply-adjustment')),
     );
 
-FilledButton _acceptButton(WidgetTester tester) => tester.widget<FilledButton>(
+IdcPrimaryButton _acceptButton(WidgetTester tester) =>
+    tester.widget<IdcPrimaryButton>(
       find.byKey(const Key('digitalization-accept')),
     );
 

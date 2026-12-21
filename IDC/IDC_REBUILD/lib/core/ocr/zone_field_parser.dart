@@ -49,11 +49,9 @@ class ZoneOcrFieldParser implements IParserCampos {
   static final RegExp _labelMaterno = RegExp(r'\bAPELLIDO\s+MATERNO\b');
   static final RegExp _labelCurp = RegExp(r'\bCURP\b');
   static final RegExp _labelElector = RegExp(r'\bCLAVE\s+DE\s+ELECTOR\b');
-  static final RegExp _labelFecha =
-      RegExp(r'\bFECHA(?:\s+DE)?\s+NACIMIENTO\b');
+  static final RegExp _labelFecha = RegExp(r'\bFECHA(?:\s+DE)?\s+NACIMIENTO\b');
   static final RegExp _labelSeccion = RegExp(r'\bSECCION\b');
-  static final RegExp _labelCp =
-      RegExp(r'\b(?:CODIGO\s+POSTAL|C\.?\s*P\.?)\b');
+  static final RegExp _labelCp = RegExp(r'\b(?:CODIGO\s+POSTAL|C\.?\s*P\.?)\b');
   static final RegExp _labelTelefono = RegExp(r'\bTELEFONO\b');
 
   static final RegExp _curpValuePattern =
@@ -275,23 +273,20 @@ class ZoneOcrFieldParser implements IParserCampos {
     // el reparto por palabras podría guardar fragmentos de la ancla
     // (p. ej. 'VOTAR') como nombre.
     final anchorRejectedKeys = <String>{};
-    final sanitizedText = recognition.text
-        .split('\n')
-        .map((line) {
-          final trimmed = line.trim();
-          if (trimmed.isEmpty) return line;
-          final upper = trimmed.toUpperCase();
-          final separator = upper.indexOf(':');
-          if (separator < 0) return line;
-          final value = trimmed.substring(separator + 1);
-          if (_isAnchorText(value) || _isLabelOnlyText(value)) {
-            final key = _labelToKey(upper.substring(0, separator));
-            if (key != null) anchorRejectedKeys.add(key);
-            return '';
-          }
-          return line;
-        })
-        .join('\n');
+    final sanitizedText = recognition.text.split('\n').map((line) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) return line;
+      final upper = trimmed.toUpperCase();
+      final separator = upper.indexOf(':');
+      if (separator < 0) return line;
+      final value = trimmed.substring(separator + 1);
+      if (_isAnchorText(value) || _isLabelOnlyText(value)) {
+        final key = _labelToKey(upper.substring(0, separator));
+        if (key != null) anchorRejectedKeys.add(key);
+        return '';
+      }
+      return line;
+    }).join('\n');
     final values = OcrFieldParser.parse(sanitizedText);
     final confidenceByField = <String, double>{};
     final assignmentByField = <String, FieldAssignment>{};
@@ -362,8 +357,7 @@ class ZoneOcrFieldParser implements IParserCampos {
       claveElector: values.claveElector,
       birthDate: values.birthDate,
       calle: stripAnchor('calle', values.calle),
-      numeroDomicilio:
-          stripAnchor('numeroDomicilio', values.numeroDomicilio),
+      numeroDomicilio: stripAnchor('numeroDomicilio', values.numeroDomicilio),
       colonia: stripAnchor('colonia', values.colonia),
       cp: values.cp,
       seccion: values.seccion,
@@ -383,8 +377,8 @@ class ZoneOcrFieldParser implements IParserCampos {
 
   _ZoneReadout? _readZoneField(_ZoneField field, List<OcrTextBlock> ordered) {
     final zoneBlocks = ordered
-        .where((block) => field.zone
-            .containsPoint(block.rect!.centerX, block.rect!.centerY))
+        .where((block) =>
+            field.zone.containsPoint(block.rect!.centerX, block.rect!.centerY))
         .toList();
 
     // 1) Lectura por etiqueta dentro de la zona.
@@ -459,9 +453,8 @@ class ZoneOcrFieldParser implements IParserCampos {
 
   double? _confidenceForText(List<OcrTextBlock> ordered, String? value) {
     if (value == null || value.trim().isEmpty) return null;
-    final normalizedValue = value
-        .toUpperCase()
-        .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    final normalizedValue =
+        value.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
     if (normalizedValue.isEmpty) return null;
     final confidences = ordered
         .where((block) => block.text
@@ -506,7 +499,8 @@ bool _isBlank(String? value) => value == null || value.trim().isEmpty;
 bool _isAnchorText(String? value) {
   if (value == null) return false;
   final normalized = _normalizeAnchorText(value);
-  return negativeAnchors.any((anchor) => _normalizeAnchorText(anchor) == normalized);
+  return negativeAnchors
+      .any((anchor) => _normalizeAnchorText(anchor) == normalized);
 }
 
 bool _isLabelOnlyText(String? value) {

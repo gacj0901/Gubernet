@@ -147,7 +147,8 @@ void main() {
     expect(repository.savedDrafts, isEmpty);
   });
 
-  test('respaldo por campo: lectura débil en la digitalizada se relee del original',
+  test(
+      'respaldo por campo: lectura débil en la digitalizada se relee del original',
       () async {
     // La digitalizada lee el CP con confianza 0.30; el ORIGINAL lo lee con
     // 0.95. El respaldo por campo sustituye SOLO ese campo.
@@ -156,27 +157,32 @@ void main() {
             OcrTextBlock(
               text: 'NOMBRE: PRUEBA',
               confidence: 0.95,
-              rect: OcrBlockRect(left: 0.05, top: 0.20, width: 0.40, height: 0.04),
+              rect: OcrBlockRect(
+                  left: 0.05, top: 0.20, width: 0.40, height: 0.04),
             ),
             OcrTextBlock(
               text: 'APELLIDO PATERNO: SINTETICO',
               confidence: 0.95,
-              rect: OcrBlockRect(left: 0.05, top: 0.26, width: 0.45, height: 0.04),
+              rect: OcrBlockRect(
+                  left: 0.05, top: 0.26, width: 0.45, height: 0.04),
             ),
             OcrTextBlock(
               text: 'APELLIDO MATERNO: FICTICIO',
               confidence: 0.95,
-              rect: OcrBlockRect(left: 0.05, top: 0.32, width: 0.45, height: 0.04),
+              rect: OcrBlockRect(
+                  left: 0.05, top: 0.32, width: 0.45, height: 0.04),
             ),
             OcrTextBlock(
               text: 'C.P.: 06700',
               confidence: cpConfidence,
-              rect: OcrBlockRect(left: 0.05, top: 0.60, width: 0.30, height: 0.04),
+              rect: OcrBlockRect(
+                  left: 0.05, top: 0.60, width: 0.30, height: 0.04),
             ),
             OcrTextBlock(
               text: 'FECHA DE NACIMIENTO: 10/04/1990',
               confidence: 0.95,
-              rect: OcrBlockRect(left: 0.60, top: 0.20, width: 0.35, height: 0.04),
+              rect: OcrBlockRect(
+                  left: 0.60, top: 0.20, width: 0.35, height: 0.04),
             ),
           ],
           confidence: 0.90,
@@ -200,7 +206,8 @@ void main() {
       repository,
       parser: const ZoneOcrFieldParser(),
     );
-    final preview = await pipeline.preparePreview(Uint8List.fromList([1, 2, 3]));
+    final preview =
+        await pipeline.preparePreview(Uint8List.fromList([1, 2, 3]));
 
     final record = await pipeline.acceptPreview(
       preview,

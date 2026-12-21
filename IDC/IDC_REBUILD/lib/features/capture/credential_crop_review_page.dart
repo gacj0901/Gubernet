@@ -7,6 +7,7 @@ import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/detection/credential_detector.dart';
+import '../../ui/idc_tokens.dart';
 
 class CredentialCropReviewPage extends StatefulWidget {
   const CredentialCropReviewPage({
@@ -203,7 +204,7 @@ class _CredentialCropReviewPageState extends State<CredentialCropReviewPage> {
             ),
             Expanded(
               child: Container(
-                color: Colors.black,
+                color: IdcTokens.pantalla,
                 width: double.infinity,
                 child: bytes == null
                     ? Center(
@@ -214,7 +215,8 @@ class _CredentialCropReviewPageState extends State<CredentialCropReviewPage> {
                                 child: Text(
                                   _error!,
                                   textAlign: TextAlign.center,
-                                  style: const TextStyle(color: Colors.white),
+                                  style: const TextStyle(
+                                      color: IdcTokens.sobreImagen),
                                 ),
                               ),
                       )
@@ -277,25 +279,31 @@ class _CredentialCropReviewPageState extends State<CredentialCropReviewPage> {
               child: Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton(
+                    child: IdcKeyButton(
                       onPressed: _processing || bytes == null
                           ? null
                           : () => Navigator.of(context).pop(null),
-                      child: const Text('Repetir foto'),
+                      child: const Text('Repetir'),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: FilledButton.icon(
+                    child: IdcPrimaryButton(
                       onPressed: bytes == null || _processing ? null : _rectify,
-                      icon: _processing
-                          ? const SizedBox.square(
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (_processing)
+                            const SizedBox.square(
                               dimension: 18,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Icon(Icons.crop_rotate),
-                      label:
-                          Text(_processing ? 'Procesando…' : 'Recortar y leer'),
+                          else
+                            const Icon(Icons.crop_rotate, size: 18),
+                          const SizedBox(width: 8),
+                          Text(_processing ? 'Procesando…' : 'Aceptar'),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -327,7 +335,7 @@ class _CropOutlinePainter extends CustomPainter {
     canvas.drawPath(
       path,
       Paint()
-        ..color = const Color(0xFFFF5F42)
+        ..color = IdcTokens.accion
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3,
     );
@@ -335,12 +343,12 @@ class _CropOutlinePainter extends CustomPainter {
       canvas.drawCircle(
         point,
         15,
-        Paint()..color = const Color(0xFFFF5F42),
+        Paint()..color = IdcTokens.accion,
       );
       canvas.drawCircle(
         point,
         5,
-        Paint()..color = Colors.white,
+        Paint()..color = IdcTokens.sobreImagen,
       );
     }
   }

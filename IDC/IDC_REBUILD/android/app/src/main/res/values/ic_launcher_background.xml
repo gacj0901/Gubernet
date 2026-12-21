@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fondo del icono adaptativo y del splash nativo (T11e): chasis oscuro.
+         0xFF222A31 == #222A31 igual a IdcTokens.oscuroChasis. -->
+    <color name="ic_launcher_background">#FF222A31</color>
+</resources>

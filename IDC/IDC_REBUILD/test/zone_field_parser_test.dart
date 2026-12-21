@@ -122,8 +122,7 @@ NOMBRE: CREDENCIAL PARA VOTAR
     expect(fields.assignmentByField['cp'], FieldAssignment.asignado);
   });
 
-  test('domicilio se lee como conjunto de bloques, nunca por orden suelto',
-      () {
+  test('domicilio se lee como conjunto de bloques, nunca por orden suelto', () {
     final recognition = OcrRecognition(
       blocks: [
         _block('NOMBRE: PRUEBA', 0.05, 0.20, 0.40, 0.04),
@@ -316,16 +315,16 @@ NOMBRE: CREDENCIAL PARA VOTAR
 
     final validator = const ContractCaptureValidator();
     Map<String, String> motivos(ParsedCaptureFields fields) => {
-          for (final reason
-              in validator
-                  .validate(
-                    fields,
-                    recognitionConfidence: 0.97,
-                    detected: true,
-                    usedManualCorners: false,
-                    duplicateMatch: PipelineDuplicateMatch.none,
-                  )
-                  .motivosRevision) reason.code: reason.code,
+          for (final reason in validator
+              .validate(
+                fields,
+                recognitionConfidence: 0.97,
+                detected: true,
+                usedManualCorners: false,
+                duplicateMatch: PipelineDuplicateMatch.none,
+              )
+              .motivosRevision)
+            reason.code: reason.code,
         };
 
     // CURP con estructura correcta pero dígito verificador equivocado.

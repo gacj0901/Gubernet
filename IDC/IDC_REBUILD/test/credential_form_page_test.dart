@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:idc_rebuild/core/models/idc_record.dart';
 import 'package:idc_rebuild/features/form/credential_form_page.dart';
-import 'package:idc_rebuild/features/form/form_palette.dart';
 import 'package:idc_rebuild/features/form/form_save_plan.dart';
+import 'package:idc_rebuild/ui/idc_tokens.dart';
 
 IdcRecord _record() {
   return IdcRecord(
@@ -35,7 +35,8 @@ IdcRecord _record() {
 }
 
 void main() {
-  testWidgets('abre en lectura, Editar habilita, derivados bloqueados, '
+  testWidgets(
+      'abre en lectura, Editar habilita, derivados bloqueados, '
       'ámbar visible, punto naranja y Guardar local anclado sin envío',
       (tester) async {
     // Superficie alta para que el ListView construya todos los bloques.
@@ -98,8 +99,9 @@ void main() {
     expect(find.text('Comité'), findsOneWidget);
     expect(find.textContaining('Enviar'), findsNothing);
 
-    // Guardar local presente (anclado abajo en la SafeArea inferior).
-    expect(find.text('Guardar local'), findsOneWidget);
+    // T11c: en lectura no hay Guardar local ni tecla naranja; solo Editar.
+    expect(find.text('Guardar local'), findsNothing);
+    expect(find.byType(IdcPrimaryButton), findsNothing);
 
     // Apertura en lectura: campos deshabilitados y botón Editar visible.
     final nombreField = tester.widget<TextField>(
@@ -156,11 +158,41 @@ void main() {
     expect(find.text('Editar'), findsOneWidget);
   });
 
-  testWidgets('paleta: constantes con deuda provisional y contrato #FF4D00',
+  // T11c — Puente eliminado: la página consume `IdcTokens` y el rol de tema
+  // directamente. Estos dos casos verifican el rol `tema.idc` por brillo
+  // (antes expuesto por el puente `FormPalette`).
+  testWidgets('tema T11a oscuro: rol oscuro y contrato #FF4D00',
       (tester) async {
-    expect(FormPalette.contractOrange, const Color(0xFFFF4D00));
-    expect(FormPalette.attentionDot, const Color(0xFFFF4D00));
-    expect(FormPalette.primary, const Color(0xFFFF5F42));
-    expect(FormPalette.background, const Color(0xFFE3DCDC));
+    late IdcTema oscuro;
+    await tester.pumpWidget(MaterialApp(
+      theme: IdcTheme.oscuro(),
+      home: Builder(builder: (context) {
+        oscuro = Theme.of(context).idc;
+        return const SizedBox.shrink();
+      }),
+    ));
+    await tester.pump();
+    expect(oscuro.accion, IdcTokens.accion);
+    expect(oscuro.chasis, IdcTokens.oscuroChasis);
+    expect(oscuro.revisar, IdcTokens.revisarOscuro);
+  });
+
+  testWidgets('tema T11a claro: rol claro y contrato #FF4D00', (tester) async {
+    late IdcTema claro;
+    await tester.pumpWidget(MaterialApp(
+      theme: IdcTheme.claro(),
+      home: Builder(builder: (context) {
+        claro = Theme.of(context).idc;
+        return const SizedBox.shrink();
+      }),
+    ));
+    await tester.pump();
+    expect(claro.accion, IdcTokens.accion);
+    expect(claro.chasis, IdcTokens.claroChasis);
+    expect(claro.revisar, IdcTokens.revisarClaro);
+    // sobre_imagen invariante: nunca el texto del tema claro.
+    expect(IdcTokens.sobreImagen, const Color(0xFFF2F5F7));
+    expect(IdcTokens.sobreImagen, IdcTema.claro.sobreImagen);
+    expect(IdcTema.claro.sobreImagen, isNot(IdcTokens.claroTexto));
   });
 }

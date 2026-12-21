@@ -214,8 +214,7 @@ class FileStore {
       }
       final record = await readPendingRecord(jsonPath);
       if (record.id != id) {
-        throw StateError(
-            'La identidad del JSON no coincide con la fila: $id');
+        throw StateError('La identidad del JSON no coincide con la fila: $id');
       }
       entries.add(
         BatchEntry(
@@ -249,8 +248,7 @@ class FileStore {
     return _storageLock.synchronized(() async {
       final id = edited.id;
       if (id.trim().isEmpty || edited.filename != '$id.json') {
-        throw StateError(
-            'Nombre de registro no válido: ${edited.filename}');
+        throw StateError('Nombre de registro no válido: ${edited.filename}');
       }
       final rowBefore = await database.rowById(id);
       if (rowBefore == null) {
@@ -280,11 +278,9 @@ class FileStore {
       }
       final sentRecord = IdcRecord.fromJson(decoded);
       if (sentRecord.id != id || sentRecord.filename != edited.filename) {
-        throw StateError(
-            'La identidad del JSON enviado no coincide: $id');
+        throw StateError('La identidad del JSON enviado no coincide: $id');
       }
-      final pendingFile =
-          File('${layout.pending.path}/${edited.filename}');
+      final pendingFile = File('${layout.pending.path}/${edited.filename}');
       if (await pendingFile.exists()) {
         throw StateError('Ya existe un JSON pendiente para este registro: '
             '${edited.filename}');

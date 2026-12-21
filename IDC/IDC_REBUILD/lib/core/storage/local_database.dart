@@ -311,7 +311,8 @@ class LocalDatabase {
         limit: 1,
       );
       if (rows.isEmpty) {
-        throw StateError('SQLite no encontró el registro a editar: ${record.id}');
+        throw StateError(
+            'SQLite no encontró el registro a editar: ${record.id}');
       }
       final current = rows.first;
       if (current['status'] != SyncStatus.pending.name) {

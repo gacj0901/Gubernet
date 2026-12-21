@@ -66,6 +66,8 @@ android/key.properties
 **/*harness*out*.json
 **/harness_output*.json
 **/idc_harness_output*.json
+**/*harness*detail*.jsonl
+**/*desktop*detail*.jsonl
 # Local databases / stores.
 **/*.db
 **/*.sqlite

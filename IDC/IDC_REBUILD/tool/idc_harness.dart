@@ -10,6 +10,8 @@ import 'package:idc_rebuild/core/ocr/zone_field_parser.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 
+import 'idc_harness_desktop.dart';
+
 const _minimumReadyPercent = 90.0;
 const _minimumOcrConfidence = defaultOcrConfidenceThreshold;
 const _imageExtensions = {
@@ -185,8 +187,7 @@ Future<Map<String, Object?>> runSyntheticHarness({
           'confianzaOcr': draft.recognition.confidence,
           'campos': fieldValues,
           'asignacionPorCampo': {
-            for (final assignment
-                in draft.fields.assignmentByField.entries)
+            for (final assignment in draft.fields.assignmentByField.entries)
               assignment.key: assignment.value.name,
           },
           'estado': record.estado.code,
@@ -258,6 +259,20 @@ Future<Map<String, Object?>> runSyntheticHarness({
 Future<void> main(List<String> args) async {
   if (args.contains('--help') || args.contains('-h')) {
     stdout.writeln(_usage);
+    return;
+  }
+  // T10a: modo de escritorio — pipeline completo sobre una carpeta local
+  // por ruta, con el adaptador OCR de escritorio (Tesseract local). La
+  // consola imprime solo agregados; el detalle va al archivo local
+  // marcado sensible (--details-file, fuera de la carpeta de entrada).
+  if (args.contains('--desktop')) {
+    try {
+      await runDesktopMain(args);
+    } on Object {
+      stderr.writeln(
+          'Harness no ejecutado; verifica argumentos y archivos locales.');
+      exitCode = 2;
+    }
     return;
   }
   try {

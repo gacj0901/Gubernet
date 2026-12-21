@@ -25,6 +25,7 @@ dependencies:
   flutter_secure_storage: ^11.2.0
   file_selector: ^1.1.0
   sqflite_common_ffi: ^2.4.8
+  shared_preferences: ^2.5.6
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -36,3 +37,26 @@ flutter:
     - assets/models/idc_credential_nano_unified_all.onnx
     - assets/tessdata/spa.traineddata
     - assets/preview/imagen_sintetica.png
+    - assets/brand/icono_idc_simplificado_1024.png
+    - assets/brand/logo_gubernet_claro.png
+    - assets/brand/logo_gubernet_oscuro.png
+    - assets/brand/logo_aptadynamik.png
+  fonts:
+    - family: Archivo
+      fonts:
+        - asset: assets/fonts/Archivo-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Archivo-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Archivo-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Archivo-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Archivo-ExtraBold.ttf
+          weight: 800
+    - family: IBM Plex Mono
+      fonts:
+        - asset: assets/fonts/IBMPlexMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexMono-Medium.ttf
+          weight: 500

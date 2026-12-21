@@ -13,6 +13,7 @@ import 'package:idc_rebuild/core/pipeline/capture_pipeline.dart';
 import 'package:idc_rebuild/core/storage/file_store.dart';
 import 'package:idc_rebuild/core/storage/storage_layout.dart';
 import 'package:idc_rebuild/features/preview/preview_app.dart';
+import 'package:idc_rebuild/ui/idc_tokens.dart';
 
 // T09b2a — Pestaña Lote en `preview_app.dart` sobre el núcleo T09b1.
 // Pruebas widget: SegmentedButton de filtros, puntito del mapper, palomita
@@ -206,6 +207,7 @@ Future<void> _openBatchTab(WidgetTester tester, _FakeBatchStore store,
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     PreviewIdcApp(
+      leerOscuro: () async => true,
       store: store,
       syntheticImagePath: 'synthetic.png',
       syncConfigured: syncConfigured,
@@ -213,6 +215,7 @@ Future<void> _openBatchTab(WidgetTester tester, _FakeBatchStore store,
       excelBackupDirectory: excelBackupDirectory,
     ),
   );
+  await tester.pump(const Duration(seconds: 2)); // T11a (f): splash
   await tester.pumpAndSettle();
   await tester.tap(find.text('Lote'));
   await tester.pumpAndSettle();
@@ -251,12 +254,14 @@ Future<void> _openGalleryTab(
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     PreviewIdcApp(
+      leerOscuro: () async => true,
       store: store,
       syntheticImagePath: 'synthetic.png',
       syncConfigured: false,
       imagePicker: picker,
     ),
   );
+  await tester.pump(const Duration(seconds: 2)); // T11a (f): splash
   await tester.pumpAndSettle();
   await tester.tap(find.text('Galería'));
   await tester.pumpAndSettle();
@@ -321,6 +326,7 @@ Future<void> _openCaptureFlow(
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     PreviewIdcApp(
+      leerOscuro: () async => true,
       store: store,
       syntheticImagePath: syntheticPath,
       syncConfigured: false,
@@ -328,6 +334,7 @@ Future<void> _openCaptureFlow(
       excelBackupDirectory: excelBackupDirectory,
     ),
   );
+  await tester.pump(const Duration(seconds: 2)); // T11a (f): splash
   await tester.pumpAndSettle();
 }
 
@@ -557,7 +564,7 @@ void main() {
       find.byKey(const ValueKey('batch-check-enviadoAlDia')),
     );
     expect(greenCheck.icon, Icons.check);
-    expect(greenCheck.color, Colors.green);
+    expect(greenCheck.color, IdcTokens.listoOscuro);
 
     await tester.tap(find.text('Interno'));
     await tester.pumpAndSettle();
@@ -565,11 +572,13 @@ void main() {
       find.byKey(const ValueKey('batch-check-enviadoEditadoSinActualizacion')),
     );
     expect(amberCheck.icon, Icons.check);
-    expect(amberCheck.color, Colors.amber);
-    final noneCheck = tester.widget<Icon>(
-      find.byKey(const ValueKey('batch-check-ninguna')).first,
+    expect(amberCheck.color, IdcTokens.revisarOscuro);
+    // T11d: la palomita ausente no pinta icono (hueco discreto).
+    expect(find.byType(Icon), findsWidgets);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('batch-check-ninguna')).first),
+      const Size(14, 14),
     );
-    expect(noneCheck.color, Colors.transparent);
   });
 
   testWidgets('sin syncConfigured no hay palomita visible (todo ninguna)',
@@ -1083,8 +1092,8 @@ void main() {
     expect(find.byKey(ValueKey('gallery-grid')), findsOneWidget);
     expect(find.byKey(const ValueKey('gallery-count')), findsOneWidget);
     expect(find.text('GALERÍA 3 · 0 MARCADAS'), findsOneWidget);
-    // Sin selección, Escanear(n) está apagado.
-    final scanButton = tester.widget<FilledButton>(
+    // Sin selección, Escanear(n) está apagado (IdcPrimaryButton).
+    final scanButton = tester.widget<IdcPrimaryButton>(
       find.byKey(const ValueKey('gallery-scan')),
     );
     expect(scanButton.onPressed, isNull);
@@ -1112,7 +1121,7 @@ void main() {
     // Escanear(n) encendido con selección.
     expect(
       tester
-          .widget<FilledButton>(find.byKey(const ValueKey('gallery-scan')))
+          .widget<IdcPrimaryButton>(find.byKey(const ValueKey('gallery-scan')))
           .onPressed,
       isNotNull,
     );
@@ -1148,9 +1157,8 @@ void main() {
 
     // Escanear abre la PRIMERA marcada (item-2, marcada en orden 1) en el
     // mismo pipeline: revisión digitalizada con su botón de aceptación.
-    // OJO: 'Vista previa digitalizada' es el título de la página y aparece
-    // aunque la preparación siga cargando; la condición de llegada al
-    // pipeline es que la preparación termine y el botón se monte.
+    // T11b: sin título de paso; la llegada al pipeline es que el botón de
+    // aceptación se monte tras preparar la imagen.
     await tester.tap(find.byKey(const ValueKey('gallery-scan')));
     await tester.pump();
     for (var i = 0; i < 60; i++) {
@@ -1158,7 +1166,7 @@ void main() {
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       });
-      if (find.text('Aceptar y continuar').evaluate().isNotEmpty) break;
+      if (find.text('Aceptar').evaluate().isNotEmpty) break;
     }
     // Sin pumpAndSettle: la página en carga muestra spinner animado.
     await tester.pump(const Duration(milliseconds: 50));
@@ -1168,8 +1176,7 @@ void main() {
         .isNotEmpty) {
       fail('la revisión no preparó la primera imagen marcada');
     }
-    expect(find.text('Vista previa digitalizada'), findsOneWidget);
-    expect(find.text('Aceptar y continuar'), findsOneWidget);
+    expect(find.text('Aceptar'), findsOneWidget);
     // Sin tocar lote/Excel/envío en esta tarjeta: la revisión no guardó.
     expect(store.readBatchCalls, 1); // solo initState
   });
@@ -1202,9 +1209,9 @@ void main() {
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       });
-      if (find.text('Aceptar y continuar').evaluate().isNotEmpty) break;
+      if (find.text('Aceptar').evaluate().isNotEmpty) break;
     }
-    await tester.tap(find.text('Aceptar y continuar'));
+    await tester.tap(find.text('Aceptar'));
     await tester.pump();
     for (var i = 0; i < 60; i++) {
       await tester.pump(const Duration(milliseconds: 50));
@@ -1220,6 +1227,11 @@ void main() {
       find.byKey(const Key('field-nombre')),
     );
     expect(nombreField.controller?.text, 'PRUEBA');
+    // T11c: en lectura solo hay Editar; «Guardar local» aparece al editar.
+    await tester.ensureVisible(find.text('Editar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Editar'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Guardar local'));
     await tester.pumpAndSettle();
     expect(find.text('Guardar local'), findsOneWidget);
@@ -1257,9 +1269,9 @@ void main() {
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       });
-      if (find.text('Aceptar y continuar').evaluate().isNotEmpty) break;
+      if (find.text('Aceptar').evaluate().isNotEmpty) break;
     }
-    await tester.tap(find.text('Aceptar y continuar'));
+    await tester.tap(find.text('Aceptar'));
     await tester.pump();
     for (var i = 0; i < 60; i++) {
       await tester.pump(const Duration(milliseconds: 50));
@@ -1270,6 +1282,11 @@ void main() {
     }
     await tester.pump(const Duration(milliseconds: 50));
 
+    // T11c: lectura → Editar habilita y muestra «Guardar local».
+    await tester.ensureVisible(find.text('Editar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Editar'));
+    await tester.pumpAndSettle();
     final guardar = find.text('Guardar local');
     await tester.ensureVisible(guardar);
     await tester.pumpAndSettle();

@@ -107,7 +107,7 @@ class OcrBlockRect {
     required this.top,
     required this.width,
     required this.height,
-  })  : assert(
+  }) : assert(
           left >= 0 &&
               left <= 1 &&
               top >= 0 &&
@@ -553,10 +553,9 @@ class ContractCaptureValidator implements IValidador {
     };
     if (values.birthDate != null) candidates['fechaNacimiento'] = '1';
     return candidates.entries
-        .where((entry) =>
-            entry.key == 'fechaNacimiento'
-                ? entry.value != null
-                : !_isBlank(entry.value))
+        .where((entry) => entry.key == 'fechaNacimiento'
+            ? entry.value != null
+            : !_isBlank(entry.value))
         .where((entry) => !fields.derivedFields.contains(entry.key))
         .map((entry) => entry.key)
         .toSet();
@@ -635,8 +634,7 @@ class CapturePipeline {
   final IRepositorioLocal _repository;
   final double ocrFallbackThreshold;
 
-  static bool _isBlank(String? value) =>
-      value == null || value.trim().isEmpty;
+  static bool _isBlank(String? value) => value == null || value.trim().isEmpty;
 
   /// Detects/rectifies for preview only; OCR is deliberately not run here.
   Future<CapturePreview> preparePreview(
@@ -777,7 +775,8 @@ class CapturePipeline {
           (assignment == FieldAssignment.anclaNegativa ||
               (assignment == FieldAssignment.sinValor && hasValue))) {
         weak.add(key);
-      } else if (hasValue && (confidence == null || confidence < ocrFallbackThreshold)) {
+      } else if (hasValue &&
+          (confidence == null || confidence < ocrFallbackThreshold)) {
         weak.add(key);
       }
     }
@@ -855,9 +854,8 @@ class CapturePipeline {
       birthDate = OcrFieldParser.birthDateFromCurp(curp);
       if (birthDate != null) derived.add('fechaNacimiento');
     }
-    final estadoNacimiento = curp == null
-        ? null
-        : OcrFieldParser.estadoNacimientoDesdeCurp(curp);
+    final estadoNacimiento =
+        curp == null ? null : OcrFieldParser.estadoNacimientoDesdeCurp(curp);
     if (estadoNacimiento != null) derived.add('estadoNacimiento');
 
     final values = OcrFieldParserResult(

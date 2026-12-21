@@ -29,7 +29,8 @@ class DedupeKey {
     return sha256.convert(utf8.encode(identity)).toString();
   }
 
-  static String _date(DateTime date) => '${date.year.toString().padLeft(4, '0')}'
+  static String _date(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}'
       '${date.month.toString().padLeft(2, '0')}'
       '${date.day.toString().padLeft(2, '0')}';
 }

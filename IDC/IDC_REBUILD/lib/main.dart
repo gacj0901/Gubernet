@@ -11,13 +11,9 @@ import 'core/storage/local_database.dart';
 import 'core/storage/storage_layout.dart';
 import 'core/sync/sync_service.dart';
 import 'features/capture/camera_capture_page.dart';
+import 'ui/idc_tokens.dart';
 import 'features/preview/preview_app.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-
-const _idcBackground = Color(0xFFE3DCDC);
-const _idcButton = Color(0xFFFF5F42);
-const _idcHeader = Color(0xFF6EFF73);
-const _idcText = Color(0xFF263238);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -51,6 +47,8 @@ class IdcApp extends StatelessWidget {
     this.store,
     this.configStore, {
     this.parserCampos = const ZoneOcrFieldParser(),
+    this.leerOscuro,
+    this.mostrarSplash = true,
     super.key,
   });
 
@@ -58,54 +56,16 @@ class IdcApp extends StatelessWidget {
   final ConfigStore configStore;
   final IParserCampos parserCampos;
 
+  /// Lectura del tema recordado; nula = `shared_preferences` real.
+  /// En pruebas se inyecta el mock (ver corrección T11a (e)).
+  final Future<bool> Function()? leerOscuro;
+  final bool mostrarSplash;
+
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: 'ID-CAP',
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: _idcButton,
-            brightness: Brightness.light,
-          ).copyWith(
-            primary: _idcButton,
-            onPrimary: Colors.white,
-            surface: _idcBackground,
-            onSurface: _idcText,
-          ),
-          scaffoldBackgroundColor: _idcBackground,
-          appBarTheme: const AppBarTheme(
-            backgroundColor: _idcHeader,
-            foregroundColor: _idcText,
-            surfaceTintColor: Colors.transparent,
-          ),
-          filledButtonTheme: FilledButtonThemeData(
-            style: FilledButton.styleFrom(
-              backgroundColor: _idcButton,
-              foregroundColor: Colors.white,
-            ),
-          ),
-          elevatedButtonTheme: ElevatedButtonThemeData(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: _idcButton,
-              foregroundColor: Colors.white,
-            ),
-          ),
-          outlinedButtonTheme: OutlinedButtonThemeData(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: _idcButton,
-              side: const BorderSide(color: _idcButton),
-            ),
-          ),
-          textButtonTheme: TextButtonThemeData(
-            style: TextButton.styleFrom(foregroundColor: _idcButton),
-          ),
-          floatingActionButtonTheme: const FloatingActionButtonThemeData(
-            backgroundColor: _idcButton,
-            foregroundColor: Colors.white,
-          ),
-        ),
-        home: CaptureStub(
+  Widget build(BuildContext context) => IdcAppGate(
+        leerOscuro: leerOscuro ?? IdcThemePill.leerOscuroGuardado,
+        mostrarSplash: mostrarSplash,
+        home: (_) => CaptureStub(
           store,
           configStore,
           parserCampos: parserCampos,

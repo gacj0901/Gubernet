@@ -18,6 +18,7 @@ import '../../core/pipeline/capture_pipeline.dart';
 import '../../core/pipeline/luminance_margin_detector.dart';
 import '../../core/pipeline/perspective_rectifier.dart';
 import '../../core/storage/file_store.dart';
+import '../../ui/idc_tokens.dart';
 import '../capture/digitalization_preview.dart';
 
 abstract interface class PreviewImagePicker {
@@ -88,6 +89,8 @@ class PreviewIdcApp extends StatelessWidget {
     this.ports = const <SentAckIndex>[],
     this.excelBackupDirectory,
     this.ocrEngine,
+    this.leerOscuro,
+    this.mostrarSplash = true,
     super.key,
   });
 
@@ -113,26 +116,15 @@ class PreviewIdcApp extends StatelessWidget {
   /// inyectan un motor sintético determinista.
   final IOcrEngine? ocrEngine;
 
+  /// T11a (e): lectura del tema recordado; en pruebas va con mock.
+  final Future<bool> Function()? leerOscuro;
+  final bool mostrarSplash;
+
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: 'ID-CAP Preview',
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFFFF5F42),
-            brightness: Brightness.light,
-          ).copyWith(
-            primary: const Color(0xFFFF5F42),
-            surface: const Color(0xFFE3DCDC),
-          ),
-          scaffoldBackgroundColor: const Color(0xFFE3DCDC),
-          appBarTheme: const AppBarTheme(
-            backgroundColor: Color(0xFF6EFF73),
-            foregroundColor: Color(0xFF263238),
-          ),
-        ),
-        home: _PreviewHomePage(
+  Widget build(BuildContext context) => IdcAppGate(
+        leerOscuro: leerOscuro ?? IdcThemePill.leerOscuroGuardado,
+        mostrarSplash: mostrarSplash,
+        home: (_) => _PreviewHomePage(
           store: store,
           syntheticImagePath: syntheticImagePath,
           syncConfigured: syncConfigured,
@@ -184,9 +176,8 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
   // El orden guardado es el orden en que Escanear(n) entra al pipeline:
   // cada imagen se abre igual que una foto tomada en la app.
   List<String> _gallerySelection = const [];
-  // T09b2a7: naranja provisional de la rejilla (filo y orden); la paleta
-  // definitiva contra acero azulado/#FF4D00 sigue como deuda anotada.
-  static const Color _galleryOrderColor = Color(0xFFFF6D00);
+  // T09b2a7: naranja de contrato de la rejilla (filo y orden), T11a.
+  static const Color _galleryOrderColor = IdcTokens.accion;
   Future<List<BatchEntry>>? _batchFuture;
   BatchFilter _batchFilter = BatchFilter.interno;
 
@@ -550,7 +541,7 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
           Container(
             height: 230,
             decoration: BoxDecoration(
-              color: Colors.black,
+              color: IdcTokens.pantalla,
               borderRadius: BorderRadius.circular(14),
             ),
             child: Stack(
@@ -562,16 +553,17 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
                     height: 196,
                     decoration: BoxDecoration(
                       border: Border.all(
-                        color: const Color(0xFFFF5F42),
+                        color: IdcTokens.sobreImagen,
                         width: 3,
                       ),
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
                 ),
-                const Center(
+                Center(
                   child: Icon(Icons.image_search_outlined,
-                      size: 44, color: Colors.white70),
+                      size: 44,
+                      color: IdcTokens.sobreImagen.withValues(alpha: 0.7)),
                 ),
               ],
             ),
@@ -630,10 +622,8 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
               Text(
                 'GALERÍA ${_galleryPaths.length} · $selectionCount MARCADAS',
                 key: const ValueKey('gallery-count'),
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 13,
-                  letterSpacing: 0.4,
+                style: IdcTokens.valorMono.copyWith(
+                  color: Theme.of(context).idc.textoSecundario,
                 ),
               ),
               const SizedBox(height: 8),
@@ -641,6 +631,14 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
                 onPressed: _busy ? null : _pickGallery,
                 icon: const Icon(Icons.add_photo_alternate_outlined),
                 label: const Text('Seleccionar imágenes'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Theme.of(context).idc.texto,
+                  side: BorderSide(color: Theme.of(context).idc.borde),
+                  shape: RoundedRectangleBorder(
+                    borderRadius:
+                        BorderRadius.circular(IdcTokens.radioMiniatura),
+                  ),
+                ),
               ),
             ],
           ),
@@ -679,7 +677,7 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
                           border: Border.all(
                             color: selected
                                 ? _galleryOrderColor
-                                : Colors.transparent,
+                                : IdcTokens.transparente,
                             width: 3,
                           ),
                         ),
@@ -705,7 +703,7 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
                                     child: Text(
                                       '${order + 1}',
                                       style: const TextStyle(
-                                        color: Colors.white,
+                                        color: IdcTokens.sobreImagen,
                                         fontSize: 12,
                                         fontWeight: FontWeight.bold,
                                       ),
@@ -726,22 +724,20 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
           child: Row(
             children: [
               Expanded(
-                child: OutlinedButton.icon(
+                child: IdcKeyButton(
                   key: const ValueKey('gallery-back'),
                   onPressed: _busy ? null : () => setState(() => _tabIndex = 0),
-                  icon: const Icon(Icons.arrow_back),
-                  label: const Text('Volver'),
+                  child: const Text('Volver'),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: FilledButton.icon(
+                child: IdcPrimaryButton(
                   key: const ValueKey('gallery-scan'),
                   onPressed: (_busy || selectionCount == 0)
                       ? null
                       : _scanGallerySelection,
-                  icon: const Icon(Icons.document_scanner_outlined),
-                  label: Text('Escanear ($selectionCount)'),
+                  child: Text('Escanear ($selectionCount)'),
                 ),
               ),
             ],
@@ -778,6 +774,8 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
           final counts = activePort == null
               ? BatchMapper.counts(entries)
               : BatchMapper.countsForPort(entries, activePort);
+          final home = Theme.of(context);
+          final tema = home.idc;
           return RefreshIndicator(
             onRefresh: _refreshBatch,
             child: ListView(
@@ -786,17 +784,46 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
                 const _PreviewStatusBanner(),
                 const SizedBox(height: 16),
                 Text('Lote temporal · ${entries.length} registro(s)',
-                    style: Theme.of(context).textTheme.titleLarge),
+                    style: home.textTheme.titleLarge),
+                const SizedBox(height: 8),
+                Text(
+                  'Internos ${counts.internos} · Enviados ${counts.enviados}',
+                  key: const ValueKey('batch-counts'),
+                  style: IdcTokens.valorMono.copyWith(
+                    color: tema.textoSecundario,
+                  ),
+                ),
                 if (widget.ports.isNotEmpty && activePort != null) ...[
                   const SizedBox(height: 8),
                   DropdownButtonFormField<SentAckIndex>(
                     key: const ValueKey('batch-port-selector'),
                     initialValue: activePort,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Puerto',
-                      border: OutlineInputBorder(),
                       isDense: true,
+                      filled: true,
+                      fillColor: tema.superficie,
+                      border: OutlineInputBorder(
+                        borderRadius:
+                            BorderRadius.circular(IdcTokens.radioCampo),
+                        borderSide: BorderSide(color: tema.borde),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius:
+                            BorderRadius.circular(IdcTokens.radioCampo),
+                        borderSide: BorderSide(color: tema.borde),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius:
+                            BorderRadius.circular(IdcTokens.radioCampo),
+                        borderSide: BorderSide(color: IdcTokens.accion),
+                      ),
+                      labelStyle: IdcTokens.etiquetaCampo.copyWith(
+                        color: tema.textoSecundario,
+                      ),
                     ),
+                    style: IdcTokens.valor.copyWith(color: tema.texto),
+                    dropdownColor: tema.superficie,
                     items: widget.ports
                         .map(
                           (port) => DropdownMenuItem<SentAckIndex>(
@@ -815,23 +842,35 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                Text(
-                    'Internos ${counts.internos} · Enviados ${counts.enviados}',
-                    key: const ValueKey('batch-counts'),
-                    style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 8),
                 // T09b2a6: fallo del último respaldo (el registro quedó
                 // guardado; el siguiente guardado reintenta).
                 if (_excelError != null)
-                  Card(
+                  Material(
+                    key: const ValueKey('batch-excel-error'),
+                    color: tema.superficie,
+                    shape: RoundedRectangleBorder(
+                      borderRadius:
+                          BorderRadius.circular(IdcTokens.radioTarjeta),
+                      side: BorderSide(color: tema.revisar),
+                    ),
+                    clipBehavior: Clip.antiAlias,
                     child: ListTile(
-                      key: const ValueKey('batch-excel-error'),
-                      leading: const Icon(Icons.warning_amber_outlined),
-                      title: const Text('Respaldo Excel sin actualizar'),
-                      subtitle: Text(_excelError!),
+                      leading: Icon(
+                        Icons.warning_amber_outlined,
+                        color: tema.revisar,
+                      ),
+                      title: Text(
+                        'Respaldo Excel sin actualizar',
+                        style: IdcTokens.valor.copyWith(color: tema.texto),
+                      ),
+                      subtitle: Text(
+                        _excelError!,
+                        style: IdcTokens.valorMono.copyWith(
+                          color: tema.textoSecundario,
+                        ),
+                      ),
                     ),
                   ),
-                const SizedBox(height: 8),
                 SegmentedButton<BatchFilter>(
                   segments: const [
                     ButtonSegment(
@@ -844,72 +883,214 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
                     ),
                   ],
                   selected: {_batchFilter},
+                  style: SegmentedButton.styleFrom(
+                    foregroundColor: tema.texto,
+                    selectedForegroundColor: tema.texto,
+                    backgroundColor: tema.superficie,
+                    selectedBackgroundColor: tema.superficieAlta,
+                    side: BorderSide(color: tema.borde),
+                    textStyle: IdcTokens.segmento,
+                  ),
                   onSelectionChanged: (selection) {
                     setState(() => _batchFilter = selection.first);
                   },
                 ),
                 const SizedBox(height: 8),
-                Card(
+                Material(
+                  color: tema.superficie,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(IdcTokens.radioTarjeta),
+                    side: BorderSide(color: tema.borde),
+                  ),
+                  clipBehavior: Clip.antiAlias,
                   child: ListTile(
-                    leading: const Icon(Icons.fact_check_outlined),
+                    leading: Icon(
+                      Icons.fact_check_outlined,
+                      color: tema.textoSecundario,
+                    ),
                     title: Text(
-                        'LISTO $ready  ·  REVISAR $review  ·  PENDIENTE $pending'),
-                    subtitle: const Text(
-                        'Resumen local; no se envía ningún registro.'),
+                      'LISTO $ready  ·  REVISAR $review  ·  PENDIENTE $pending',
+                      style: IdcTokens.valorMono.copyWith(color: tema.texto),
+                    ),
+                    subtitle: Text(
+                      'Resumen local; no se envía ningún registro.',
+                      style: IdcTokens.etiquetaCampo
+                          .copyWith(color: tema.textoSecundario),
+                    ),
                   ),
                 ),
                 if (snapshot.connectionState == ConnectionState.waiting)
                   const Center(child: CircularProgressIndicator()),
                 if (snapshot.hasError)
-                  const ListTile(
-                      title: Text('No se pudo cargar el lote temporal.')),
+                  ListTile(
+                    title: Text(
+                      'No se pudo cargar el lote temporal.',
+                      style: IdcTokens.valor.copyWith(color: tema.texto),
+                    ),
+                  ),
                 if (visible.isEmpty &&
                     snapshot.connectionState != ConnectionState.waiting)
-                  const Card(
+                  Material(
+                    color: tema.superficie,
+                    shape: RoundedRectangleBorder(
+                      borderRadius:
+                          BorderRadius.circular(IdcTokens.radioTarjeta),
+                      side: BorderSide(color: tema.borde),
+                    ),
+                    clipBehavior: Clip.antiAlias,
                     child: ListTile(
-                      leading: Icon(Icons.inbox_outlined),
-                      title: Text('El lote está vacío.'),
+                      leading: Icon(
+                        Icons.inbox_outlined,
+                        color: tema.textoSecundario,
+                      ),
+                      title: Text(
+                        'El lote está vacío.',
+                        style: IdcTokens.valor.copyWith(color: tema.texto),
+                      ),
                     ),
                   ),
                 ...List.generate(visible.length, (index) {
                   final entry = visible[index];
                   final record = entry.record;
-                  return Card(
-                    child: ListTile(
-                      leading: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _BatchDotIndicator(dot: entry.dot),
-                          const SizedBox(width: 6),
-                          _BatchSyncCheckIndicator(
-                            check: activePort == null
-                                ? entry.syncCheck(
-                                    syncConfigured: widget.syncConfigured,
-                                  )
-                                : entry.syncCheckForPort(activePort),
-                          ),
-                        ],
+                  final enRevisar = entry.dot == BatchDot.revisar;
+                  final nombre =
+                      '${record.nombre} ${record.paterno} ${record.materno}'
+                          .trim();
+                  final check = activePort == null
+                      ? entry.syncCheck(
+                          syncConfigured: widget.syncConfigured,
+                        )
+                      : entry.syncCheckForPort(activePort);
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Material(
+                      key: ValueKey('batch-entry-row-${record.id}'),
+                      color: tema.superficie,
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(IdcTokens.radioTarjeta),
+                        side: BorderSide(
+                          color: enRevisar ? tema.revisar : tema.borde,
+                          width: enRevisar ? 2 : 1,
+                        ),
                       ),
-                      title: Text(
-                        'Registro ${index + 1} · ${record.estado.code} · ${entry.status.name}',
-                        key: ValueKey('batch-entry-title-${record.id}'),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
+                        leading: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(
+                                IdcTokens.radioMiniatura,
+                              ),
+                              child: Container(
+                                key: ValueKey('batch-entry-thumb-${record.id}'),
+                                width: 44,
+                                height: 44,
+                                color: tema.superficieAlta,
+                                child: record.sourceImageFilename == null ||
+                                        record.sourceImageFilename!.isEmpty
+                                    ? Icon(
+                                        Icons.badge_outlined,
+                                        color: tema.textoSecundario,
+                                        size: 20,
+                                      )
+                                    : Image.file(
+                                        File(record.sourceImageFilename!),
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (context, error, stack) =>
+                                            Icon(
+                                          Icons.badge_outlined,
+                                          color: tema.textoSecundario,
+                                          size: 20,
+                                        ),
+                                      ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _BatchDotIndicator(dot: entry.dot),
+                                const SizedBox(height: 6),
+                                _BatchSyncCheckIndicator(check: check),
+                              ],
+                            ),
+                          ],
+                        ),
+                        title: Text(
+                          nombre.isEmpty
+                              ? 'Registro ${index + 1} · ${record.estado.code} · ${entry.status.name}'
+                              : nombre,
+                          key: ValueKey('batch-entry-title-${record.id}'),
+                          style: IdcTokens.valor.copyWith(color: tema.texto),
+                        ),
+                        subtitle: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const SizedBox(height: 2),
+                            Text(
+                              'SECCIÓN ${record.seccion ?? '—'}',
+                              style: IdcTokens.valorMono.copyWith(
+                                color: tema.textoSecundario,
+                              ),
+                            ),
+                            Text(
+                              'Registro ${index + 1} · ${record.estado.code} · ${entry.status.name}',
+                              style: IdcTokens.etiquetaCampo
+                                  .copyWith(color: tema.textoSecundario),
+                            ),
+                            Text(
+                              record.motivosRevision.isEmpty
+                                  ? 'Sin motivos de revisión registrados.'
+                                  : record.motivosRevision
+                                      .map((item) => item.code)
+                                      .join(', '),
+                              style: IdcTokens.etiquetaCampo
+                                  .copyWith(color: tema.textoSecundario),
+                            ),
+                          ],
+                        ),
+                        onTap: () => _openBatchEntry(entry),
                       ),
-                      subtitle: Text(record.motivosRevision.isEmpty
-                          ? 'Sin motivos de revisión registrados.'
-                          : record.motivosRevision
-                              .map((item) => item.code)
-                              .join(', ')),
-                      onTap: () => _openBatchEntry(entry),
                     ),
                   );
                 }),
                 const SizedBox(height: 8),
-                Card(
+                Material(
+                  color: tema.superficie,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(IdcTokens.radioTarjeta),
+                    side: BorderSide(color: tema.borde),
+                  ),
+                  clipBehavior: Clip.antiAlias,
                   child: ListTile(
-                    leading: Icon(Icons.cloud_off_outlined),
-                    title: Text('Envío desactivado'),
+                    leading: Icon(
+                      Icons.cloud_off_outlined,
+                      color: tema.textoSecundario,
+                    ),
+                    title: Text(
+                      'Envío desactivado',
+                      style: IdcTokens.valor.copyWith(color: tema.texto),
+                    ),
                     subtitle: Text(
-                        'El preview no tiene configuración ni acciones de envío.'),
+                      'El preview no tiene configuración ni acciones de envío.',
+                      style: IdcTokens.etiquetaCampo
+                          .copyWith(color: tema.textoSecundario),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                // Módulo de respaldo: dato discreto en mono del archivo
+                // por puerto, sin botón de exportar ni tecla naranja.
+                Text(
+                  activePort == null
+                      ? 'respaldo_local.xlsx'
+                      : 'respaldo_${activePort.portId}.xlsx',
+                  key: const ValueKey('batch-backup-file'),
+                  style: IdcTokens.valorMono.copyWith(
+                    color: tema.textoSecundario,
                   ),
                 ),
               ],
@@ -977,10 +1158,11 @@ class _BatchDotIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tema = Theme.of(context).idc;
     final color = switch (dot) {
-      BatchDot.listo => Colors.green,
-      BatchDot.revisar => Colors.amber,
-      BatchDot.pendiente => Colors.grey,
+      BatchDot.listo => tema.listo,
+      BatchDot.revisar => tema.revisar,
+      BatchDot.pendiente => tema.textoSecundario,
     };
     return Semantics(
       label: 'batch-dot-${dot.name}',
@@ -988,7 +1170,15 @@ class _BatchDotIndicator extends StatelessWidget {
         key: ValueKey('batch-dot-${dot.name}'),
         width: 10,
         height: 10,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          // listo: puntito relleno (verde/ámbar); pendiente: circulito
+          // blanco hueco (borde del tema, interior transparente).
+          color: dot == BatchDot.pendiente ? IdcTokens.transparente : color,
+          border: dot == BatchDot.pendiente
+              ? Border.all(color: tema.texto, width: 1.5)
+              : null,
+        ),
       ),
     );
   }
@@ -1001,10 +1191,22 @@ class _BatchSyncCheckIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Palomita pequeña y discreta, sin insignia ni círculo.
+    if (check == BatchSyncCheck.ninguna) {
+      return Semantics(
+        label: 'batch-check-${check.name}',
+        child: const SizedBox(
+          key: ValueKey('batch-check-ninguna'),
+          width: 14,
+          height: 14,
+        ),
+      );
+    }
     final color = switch (check) {
-      BatchSyncCheck.enviadoAlDia => Colors.green,
-      BatchSyncCheck.enviadoEditadoSinActualizacion => Colors.amber,
-      BatchSyncCheck.ninguna => Colors.transparent,
+      BatchSyncCheck.enviadoAlDia => Theme.of(context).idc.listo,
+      BatchSyncCheck.enviadoEditadoSinActualizacion =>
+        Theme.of(context).idc.revisar,
+      BatchSyncCheck.ninguna => IdcTokens.transparente,
     };
     return Semantics(
       label: 'batch-check-${check.name}',
@@ -1139,17 +1341,9 @@ class _PreviewReviewPageState extends State<PreviewReviewPage> {
     final preview = _preview;
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Vista previa digitalizada'),
-            if (widget.synthetic)
-              const Text(
-                'Imagen ficticia de prueba',
-                style: TextStyle(fontSize: 12),
-              ),
-          ],
-        ),
+        title: widget.synthetic
+            ? const Text('Imagen ficticia de prueba')
+            : const SizedBox.shrink(),
       ),
       body: SafeArea(
         child: preview != null
@@ -1167,7 +1361,8 @@ class _PreviewReviewPageState extends State<PreviewReviewPage> {
                         children: [
                           Text(_error!),
                           const SizedBox(height: 12),
-                          OutlinedButton(
+                          // T11e: Repetir como tecla de acero, mismo comportamiento.
+                          IdcKeyButton(
                             onPressed: () => Navigator.of(context).pop(),
                             child: const Text('Repetir'),
                           ),

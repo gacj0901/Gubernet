@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
 
 import '../../core/pipeline/capture_pipeline.dart';
+import '../../ui/idc_tokens.dart';
 
 class DigitalizationAcceptance {
   const DigitalizationAcceptance({required this.front, this.back});
@@ -39,6 +41,7 @@ class DigitalizationPreview extends StatefulWidget {
     super.key,
     required this.front,
     this.back,
+    this.phoneCrop,
     required this.rectifier,
     required this.onAccept,
     required this.onRepeat,
@@ -46,6 +49,11 @@ class DigitalizationPreview extends StatefulWidget {
 
   final CapturePreview front;
   final CapturePreview? back;
+
+  /// Recorte del número telefónico en fotocopia (T11b §2): si viene,
+  /// añade su miniatura junto a Frente/Reverso y se selecciona solo.
+  /// Es una captura ya digitalizada; no altera el pipeline.
+  final CapturePreview? phoneCrop;
   final IRectificador rectifier;
   final ValueChanged<DigitalizationAcceptance> onAccept;
   final ValueChanged<DigitalizationRepeat> onRepeat;
@@ -69,7 +77,7 @@ class DigitalizationPreviewPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Vista previa digitalizada')),
+      appBar: AppBar(title: const SizedBox.shrink()),
       body: SafeArea(
         child: DigitalizationPreview(
           front: front,
@@ -87,16 +95,23 @@ class _DigitalizationPreviewState extends State<DigitalizationPreview> {
   static const double _cornerTouchRadius = 44;
 
   late final List<_PreviewSide> _sides;
+  _PreviewSide? _phoneSide;
   var _selectedIndex = 0;
   var _applying = false;
   int? _draggedCorner;
   Size? _originalSize;
 
-  _PreviewSide get _selected => _sides[_selectedIndex];
+  _PreviewSide get _selected =>
+      _phoneSide != null && _selectedIndex == _sides.length
+          ? _phoneSide!
+          : _sides[_selectedIndex];
 
   bool get _canAccept =>
       !_applying &&
-      _sides.every((side) => side.preview.hasDigitalization && !side.adjusting);
+      _sides
+          .every((side) => side.preview.hasDigitalization && !side.adjusting) &&
+      (_phoneSide == null ||
+          (_phoneSide!.preview.hasDigitalization && !_phoneSide!.adjusting));
 
   @override
   void initState() {
@@ -105,6 +120,8 @@ class _DigitalizationPreviewState extends State<DigitalizationPreview> {
       _PreviewSide(widget.front),
       if (widget.back != null) _PreviewSide(widget.back!),
     ];
+    final phone = widget.phoneCrop;
+    if (phone != null) _phoneSide = _PreviewSide(phone);
     _readOriginalSize();
   }
 
@@ -126,6 +143,10 @@ class _DigitalizationPreviewState extends State<DigitalizationPreview> {
       _readOriginalSize();
     });
   }
+
+  /// «Listo ajuste» (T11b §2): aplica esquinas y vuelve al estado de
+  /// decisión Repetir/Ajustar/Aceptar. Es la única naranja del ajuste.
+  Future<void> _listoAjuste() => _applyAdjustment();
 
   void _beginAdjustment() {
     if (_applying) return;
@@ -236,12 +257,12 @@ class _DigitalizationPreviewState extends State<DigitalizationPreview> {
     final side = _selected;
     return Column(
       children: [
-        if (_sides.length > 1) _buildThumbnails(),
+        if (_sides.length > 1 || _phoneSide != null) _buildThumbnails(),
         Expanded(
           child: Container(
             key: const Key('digitalization-image-area'),
             width: double.infinity,
-            color: Colors.black,
+            color: IdcTokens.pantalla,
             child: LayoutBuilder(
               builder: (context, constraints) => _buildImage(
                 side,
@@ -266,42 +287,66 @@ class _DigitalizationPreviewState extends State<DigitalizationPreview> {
           child: Wrap(
             alignment: WrapAlignment.center,
             crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 10,
-            runSpacing: 10,
+            spacing: IdcTokens.separacionTeclas,
+            runSpacing: IdcTokens.separacionTeclas,
             children: [
-              OutlinedButton.icon(
+              IdcKeyButton(
                 key: const Key('digitalization-repeat'),
                 onPressed: _applying ? null : _repeat,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Repetir'),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.refresh, size: 18),
+                    SizedBox(width: 8),
+                    Text('Repetir'),
+                  ],
+                ),
               ),
               if (side.adjusting) ...[
                 if (side.preview.hasDigitalization)
-                  TextButton(
+                  IdcKeyButton(
                     key: const Key('digitalization-cancel-adjustment'),
                     onPressed: _applying ? null : _cancelAdjustment,
-                    child: const Text('Cancelar ajuste'),
+                    child: const Text('Cancelar'),
                   ),
-                FilledButton.icon(
+                IdcPrimaryButton(
                   key: const Key('digitalization-apply-adjustment'),
                   onPressed: !_applying && side.validEditPoints
-                      ? _applyAdjustment
+                      ? () => unawaited(_listoAjuste())
                       : null,
-                  icon: const Icon(Icons.crop),
-                  label: Text(_applying ? 'Digitalizando…' : 'Listo ajuste'),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.crop, size: 18),
+                      const SizedBox(width: 8),
+                      Text(_applying ? 'Digitalizando…' : 'Listo'),
+                    ],
+                  ),
                 ),
               ] else ...[
-                OutlinedButton.icon(
+                IdcKeyButton(
                   key: const Key('digitalization-adjust'),
                   onPressed: _applying ? null : _beginAdjustment,
-                  icon: const Icon(Icons.crop_free),
-                  label: const Text('Ajustar esquinas'),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.crop_free, size: 18),
+                      SizedBox(width: 8),
+                      Text('Ajustar'),
+                    ],
+                  ),
                 ),
-                FilledButton.icon(
+                IdcPrimaryButton(
                   key: const Key('digitalization-accept'),
                   onPressed: _canAccept ? _accept : null,
-                  icon: const Icon(Icons.check),
-                  label: const Text('Aceptar y continuar'),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.check, size: 18),
+                      SizedBox(width: 8),
+                      Text('Aceptar'),
+                    ],
+                  ),
                 ),
               ],
             ],
@@ -324,8 +369,19 @@ class _DigitalizationPreviewState extends State<DigitalizationPreview> {
                   'digitalization-thumbnail-${index == 0 ? 'front' : 'back'}'),
               image: _sides[index].preview.previewImage,
               label: index == 0 ? 'Frente' : 'Reverso',
-              selected: index == _selectedIndex,
+              selected: index == _selectedIndex && _phoneSide == null ||
+                  index == _selectedIndex && _selectedIndex < _sides.length,
               onTap: _applying ? null : () => _selectSide(index),
+            ),
+          ],
+          if (_phoneSide != null) ...[
+            if (_sides.isNotEmpty) const SizedBox(width: 12),
+            _SideThumbnail(
+              key: const Key('digitalization-thumbnail-phone'),
+              image: _phoneSide!.preview.previewImage,
+              label: 'Teléfono',
+              selected: _selectedIndex == _sides.length,
+              onTap: _applying ? null : () => _selectSide(_sides.length),
             ),
           ],
         ],
@@ -373,7 +429,7 @@ class _DigitalizationPreviewState extends State<DigitalizationPreview> {
                   child: CustomPaint(
                     foregroundPainter: _CornerOverlayPainter(
                       points: side.editPoints,
-                      color: Theme.of(context).colorScheme.primary,
+                      color: IdcTokens.sobreImagen,
                     ),
                   ),
                 ),
@@ -409,10 +465,10 @@ class _DigitalizationPreviewState extends State<DigitalizationPreview> {
                       height: 28,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: Theme.of(context).colorScheme.surface,
+                        color: Theme.of(context).idc.chasis,
                         border: Border.all(
                           width: 3,
-                          color: Theme.of(context).colorScheme.primary,
+                          color: IdcTokens.sobreImagen,
                         ),
                       ),
                     ),
@@ -469,7 +525,7 @@ class _SideThumbnail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.primary;
+    final color = IdcTokens.sobreImagen;
     return Semantics(
       button: true,
       selected: selected,
@@ -484,7 +540,7 @@ class _SideThumbnail extends StatelessWidget {
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
               width: 2,
-              color: selected ? color : Colors.transparent,
+              color: selected ? color : IdcTokens.transparente,
             ),
           ),
           child: Column(

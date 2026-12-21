@@ -39,7 +39,10 @@ class OcrFieldParserResult {
   /// de nacimiento): atenuados, no cuentan como valores capturados.
   final Set<String> derivedFields;
 
-  static const derivedFieldKeys = <String>{'fechaNacimiento', 'estadoNacimiento'};
+  static const derivedFieldKeys = <String>{
+    'fechaNacimiento',
+    'estadoNacimiento'
+  };
 }
 
 class OcrFieldParser {
@@ -190,8 +193,13 @@ class OcrFieldParser {
   static DateTime? birthDateFromCurp(String? curp) => _birthDateFromCurp(curp);
 
   /// Desglose de dirección por zonas (para el parser por zonas relativas).
-  static ({String? calle, String? numeroDomicilio, String? colonia,
-          String? cp, String? municipio}) addressFields(String address) {
+  static ({
+    String? calle,
+    String? numeroDomicilio,
+    String? colonia,
+    String? cp,
+    String? municipio
+  }) addressFields(String address) {
     final parsed = _parseAddress(address);
     return (
       calle: parsed.calle,

@@ -108,7 +108,8 @@ void main() {
     }
   }
 
-  test('round-trip: enviado → editado queda pendiente con acuse '
+  test(
+      'round-trip: enviado → editado queda pendiente con acuse '
       'conservado y palomita amarilla', () async {
     final created = await sendOneRecord();
     final rowSent = await database.rowById(created.id);
@@ -173,7 +174,8 @@ void main() {
     expect(after.single.matches(BatchFilter.enviados), isFalse);
   });
 
-  test('rollback SQLite: restaurar la foto devuelve la fila enviada '
+  test(
+      'rollback SQLite: restaurar la foto devuelve la fila enviada '
       'exacta', () async {
     final created = await sendOneRecord();
     final rowBefore = await database.rowById(created.id);
@@ -195,7 +197,8 @@ void main() {
     expect(rowRestored['pending_path'], isNull);
   });
 
-  test('rollback FileStore: edición inválida deja fila, JSON pendiente '
+  test(
+      'rollback FileStore: edición inválida deja fila, JSON pendiente '
       'y corte enviado como estaban', () async {
     final created = await sendOneRecord();
     final rowBefore = await database.rowById(created.id);
