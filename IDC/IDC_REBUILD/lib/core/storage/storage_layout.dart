@@ -18,6 +18,18 @@ class StorageLayout {
   Directory get sent => Directory('${root.path}/$sentName');
   File get configFile => File('${root.path}/config.json');
 
+  /// Directorio con la carpeta de cada espacio local: `profiles/<id>/`.
+  Directory get profilesRoot => Directory('${root.path}/profiles');
+
+  /// Registro local de perfiles (identificador, tipo local, fechas).
+  File get profilesFile => File('${root.path}/profiles.json');
+
+  /// Sesión persistida del perfil activo.
+  File get sessionFile => File('${root.path}/session.json');
+
+  Directory profileDirectory(String identifier) =>
+      Directory('${profilesRoot.path}/$identifier');
+
   static Future<StorageLayout> initialize() async {
     final base = await getApplicationSupportDirectory();
     final layout = StorageLayout._(Directory('${base.path}/IDC'));
@@ -40,6 +52,7 @@ class StorageLayout {
     await layout.root.create(recursive: true);
     await layout.pending.create(recursive: true);
     await layout.sent.create(recursive: true);
+    await layout.profilesRoot.create(recursive: true);
   }
 
   Directory sentCut(String name) => Directory('${sent.path}/$name');
