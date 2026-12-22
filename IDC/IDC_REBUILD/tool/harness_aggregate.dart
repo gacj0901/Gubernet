@@ -29,6 +29,7 @@ class HarnessAggregate {
   int errors = 0;
   int detected = 0;
   int rectified = 0;
+  int rectifiedWithDetection = 0;
   int ready = 0;
   int review = 0;
   int pending = 0;
@@ -44,6 +45,7 @@ class HarnessAggregate {
     processed++;
     if (outcome.detected) detected++;
     if (outcome.rectified) rectified++;
+    if (outcome.detected && outcome.rectified) rectifiedWithDetection++;
     switch (outcome.estado) {
       case EstadoRegistro.listo:
         ready++;
@@ -77,7 +79,10 @@ class HarnessAggregate {
       'rectificacion': {
         'rectificadas': rectified,
         'porcentajeDelTotalProcesado': _percent(rectified, processed),
-        'porcentajeDeDetectadas': _percent(rectified, detected),
+        // Solo rectificadas con detección cuentan aquí: el respaldo sin
+        // detección va en rectificadas y porcentajeDelTotalProcesado.
+        'porcentajeDeDetectadas':
+            _percentClamped(rectifiedWithDetection, detected),
       },
       'estados': {
         EstadoRegistro.listo.code: ready,
@@ -99,6 +104,16 @@ class HarnessAggregate {
   static double _percent(int numerator, int denominator) => denominator == 0
       ? 0.0
       : (numerator * 100 / denominator * 100).round() / 100;
+
+  /// Porcentaje de un subconjunto (rectificadas con detección entre las
+  /// detectadas), acotado a [0, 100]: jamás más de 100 por construcción.
+  static double _percentClamped(int numerator, int denominator) {
+    if (denominator == 0) return 0.0;
+    final value = _percent(numerator, denominator);
+    if (value < 0) return 0.0;
+    if (value > 100) return 100.0;
+    return value;
+  }
 }
 
 /// Devuelve si el borrador quedó LISTO pese a confianza baja, reutilizando

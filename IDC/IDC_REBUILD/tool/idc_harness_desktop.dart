@@ -202,8 +202,21 @@ class _DesktopHarnessRepository implements IRepositorioLocal {
     lastDraft = draft;
     final fields = draft.fields.values;
     final birthDate = fields.birthDate;
+    // El harness nunca aborta por extracción incompleta: un campo ausente
+    // no es un fallo de procesamiento. Si falta la fecha de nacimiento
+    // (el modelo de producción la exige no nula), el caso se registra con
+    // el estado y los motivos del pipeline, ajustados solo para no marcar
+    // LISTO un caso al que le falta ese dato: queda REVISAR con
+    // OCR_BAJA_CONFIANZA como motivo de extracción dudosa. El detalle
+    // sensible se escribe desde el draft, así que el marcador temporal
+    // de fecha jamás llega al JSONL ni a la consola.
+    var estado = draft.validation.estado;
+    var motivos = draft.validation.motivosRevision;
     if (birthDate == null) {
-      throw StateError('El registro requiere fecha de nacimiento.');
+      if (!motivos.contains(MotivoRevision.ocrBajaConfianza)) {
+        motivos = [...motivos, MotivoRevision.ocrBajaConfianza];
+      }
+      if (estado == EstadoRegistro.listo) estado = EstadoRegistro.revisar;
     }
     final recordId = sha256.convert(draft.originalImage).toString();
     final record = IdcRecord(
@@ -212,15 +225,24 @@ class _DesktopHarnessRepository implements IRepositorioLocal {
       nombre: fields.nombre ?? '',
       paterno: fields.paterno ?? '',
       materno: fields.materno ?? '',
-      fechaNacimiento: birthDate,
+      fechaNacimiento: birthDate ?? DateTime.utc(1970, 1, 1),
       municipioInegi: draft.context.municipioInegi,
       filenameStem: recordId,
       filename: '$recordId.json',
       dedupeKey: recordId,
       createdAt: DateTime.utc(2026, 1, 1),
       origenCaptura: draft.context.origenCaptura,
-      estado: draft.validation.estado,
-      motivosRevision: draft.validation.motivosRevision,
+      estado: estado,
+      motivosRevision: motivos,
+      curp: fields.curp,
+      claveElector: fields.claveElector,
+      numeroTelefonico: fields.telefono,
+      calle: fields.calle,
+      numeroDomicilio: fields.numeroDomicilio,
+      colonia: fields.colonia,
+      cp: fields.cp,
+      seccion: fields.seccion,
+      municipio: fields.municipio,
     );
     record.validate();
     records.add(record);

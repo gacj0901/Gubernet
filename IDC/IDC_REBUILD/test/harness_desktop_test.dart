@@ -44,7 +44,9 @@ void main() {
       expect(report['rectificacion'], {
         'rectificadas': 2,
         'porcentajeDelTotalProcesado': 100.0,
-        'porcentajeDeDetectadas': 200.0,
+        // 1 rectificada con detección de 1 detectada = 100; la de respaldo
+        // sin detección no entra en este porcentaje (antes daba 200).
+        'porcentajeDeDetectadas': 100.0,
       });
       expect(report['estados'], {'LISTO': 1, 'REVISAR': 1, 'PENDIENTE': 0});
       expect(report['motivosRevision'], {
@@ -78,6 +80,36 @@ void main() {
       final report = failed.toReport();
       expect(report['imagenes'], {'total': 1, 'procesadas': 0, 'errores': 1});
       expect((report['rectificacion'] as Map)['porcentajeDeDetectadas'], 0.0);
+    });
+
+    test(
+        'porcentajeDeDetectadas: 1 detectada y 3 rectificadas (1 con '
+        'detección) da 100, nunca más de 100', () {
+      final aggregate = HarnessAggregate()
+        ..add(const HarnessImageOutcome(
+          detected: true,
+          rectified: true,
+          estado: EstadoRegistro.listo,
+        ))
+        ..add(const HarnessImageOutcome(
+          detected: false,
+          rectified: true,
+          estado: EstadoRegistro.revisar,
+          motivosRevision: [MotivoRevision.sinDeteccion],
+        ))
+        ..add(const HarnessImageOutcome(
+          detected: false,
+          rectified: true,
+          estado: EstadoRegistro.revisar,
+          motivosRevision: [MotivoRevision.sinDeteccion],
+        ));
+
+      final rectification = aggregate.toReport()['rectificacion'] as Map;
+      expect(rectification['rectificadas'], 3);
+      expect(rectification['porcentajeDelTotalProcesado'], 100.0);
+      expect(rectification['porcentajeDeDetectadas'], 100.0);
+      expect(rectification['porcentajeDeDetectadas'] as double,
+          lessThanOrEqualTo(100.0));
     });
   });
 
@@ -282,6 +314,51 @@ void main() {
       expect(await details.exists(), isTrue);
     });
 
+    test('sin fecha de nacimiento termina en REVISAR, no en error', () async {
+      final input = Directory(p.join(scratch.path, 'nobirthdate'));
+      await input.create();
+      final bytes = _syntheticCardPng();
+      await File(p.join(input.path, 'fixture.png')).writeAsBytes(bytes);
+      final details = File(p.join(scratch.path, 'nobirthdate_detail.jsonl'));
+
+      final report = await runDesktopHarness(
+        inputDirectory: input,
+        detailsFile: details,
+        ocr: _NoBirthDateOcrEngine(),
+      );
+
+      expect(report['imagenes'], {'total': 1, 'procesadas': 1, 'errores': 0});
+      expect(report['estados'], {'LISTO': 0, 'REVISAR': 1, 'PENDIENTE': 0});
+      final motivos = report['motivosRevision'] as Map<String, Object?>;
+      expect(motivos['OCR_BAJA_CONFIANZA'], 1);
+      // La salida agregada jamás expone valores de campos.
+      expect(jsonEncode(report), isNot(contains('PRUEBA')));
+    });
+
+    test('imagen corrupta entre válidas no detiene la corrida', () async {
+      final input = Directory(p.join(scratch.path, 'mixed'));
+      await input.create();
+      final bytes = _syntheticCardPng();
+      await File(p.join(input.path, 'a_valid.png')).writeAsBytes(bytes);
+      await File(p.join(input.path, 'b_corrupt.png'))
+          .writeAsBytes(Uint8List.fromList([0, 1, 2, 3, 4, 5, 6, 7]));
+      await File(p.join(input.path, 'c_valid.png')).writeAsBytes(bytes);
+      final details = File(p.join(scratch.path, 'mixed_detail.jsonl'));
+
+      final report = await runDesktopHarness(
+        inputDirectory: input,
+        detailsFile: details,
+        ocr: _FalseOcrEngine(),
+      );
+
+      expect(report['imagenes'], {'total': 3, 'procesadas': 2, 'errores': 1});
+      expect(report['estados'], {'LISTO': 2, 'REVISAR': 0, 'PENDIENTE': 0});
+      expect(await details.exists(), isTrue);
+      final lines = await details.readAsLines();
+      expect(lines, hasLength(3));
+      expect(jsonEncode(report), isNot(contains('PRUEBA')));
+    });
+
     test('rechaza detalle dentro de la carpeta de entrada', () async {
       final input = Directory(p.join(scratch.path, 'input2'));
       await input.create();
@@ -342,6 +419,23 @@ Set<String> _tempOcrDirs() {
       .map((dir) => dir.uri.path)
       .where((path) => path.contains('idc_ocr_'))
       .toSet();
+}
+
+/// OCR falso sin fecha de nacimiento: extracción incompleta (no un
+/// fallo). El harness debe terminar el caso en REVISAR con motivo.
+class _NoBirthDateOcrEngine implements IOcrEngine {
+  @override
+  Future<OcrRecognition> recognize(Uint8List image) async {
+    const text = '''
+APELLIDO PATERNO: SINTETICO
+APELLIDO MATERNO: FICTICIO
+NOMBRE: PRUEBA
+''';
+    return OcrRecognition(
+      blocks: [OcrTextBlock(text: text, confidence: 0.98)],
+      confidence: 0.98,
+    );
+  }
 }
 
 /// OCR falso para el humo: devuelve campos sintéticos válidos con

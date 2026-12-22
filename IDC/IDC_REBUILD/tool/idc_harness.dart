@@ -292,10 +292,15 @@ Future<void> main(List<String> args) async {
 
 const _usage = '''Uso:
   dart run tool/idc_harness.dart --input-dir DIR --details-file ARCHIVO --synthetic-fixtures [--truth-file JSON]
+  dart run tool/idc_harness.dart --desktop --input-dir DIR --details-file ARCHIVO [--tesseract RUTA] [--lang spa+eng]
 
-El modo actual acepta únicamente fixtures PNG sintéticos de 1x1 píxel creados
-con encodeSyntheticFixture(). La salida estándar contiene agregados; el JSONL
-por registro se escribe localmente en --details-file y no se vuelve a leer.''';
+El modo sintético acepta únicamente fixtures PNG sintéticos de 1x1 píxel creados
+con encodeSyntheticFixture(). El modo de escritorio (--desktop) corre el pipeline
+completo (detección, rectificación, OCR local con Tesseract, parser por zonas y
+validación) sobre una carpeta local de imágenes. En ambos modos la salida
+estándar contiene solo agregados; el JSONL por registro se escribe localmente en
+--details-file (fuera de la carpeta de entrada, ignorado por Git) y no se vuelve
+a leer. El detalle nunca va a la consola.''';
 
 class _HarnessOptions {
   const _HarnessOptions(this.inputDirectory, this.detailsFile, this.truthFile);
