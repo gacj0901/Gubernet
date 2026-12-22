@@ -1,4 +1,5 @@
 import '../../core/models/idc_record.dart';
+import '../../core/ocr/ocr_field_parser.dart';
 
 /// T09a — Plan puro de guardado del formulario de credencial.
 ///
@@ -18,9 +19,14 @@ import '../../core/models/idc_record.dart';
 /// Reglas de estado/motivos (sin inventar códigos):
 /// - LISTO conserva LISTO: un borrador ya válido, sin motivos, se guarda
 ///   tal cual; las señales visuales no alteran el estado.
-/// - REVISAR conserva los motivos ORIGINALES de la validación de captura,
-///   sin agregar ni quitar códigos. El plan no revalida ni inventa motivos:
-///   a lo sumo repite lo que el pipeline ya diagnosticó.
+/// - REVISAR conserva los motivos de captura que siguen aplicando, salvo
+///   CURP_INVALIDA / TELEFONO_INVALIDO, que se recalculan al guardar con
+///   la MISMA regla del pipeline (dígito verificador; 10 dígitos): una
+///   corrección manual puede retirarlos y un valor inválido pegado los
+///   agrega. La revalidación nunca bloquea ni inventa otros códigos.
+///   Especificación del expediente §4: validación en origen — CURP con
+///   dígito verificador y teléfono a 10 dígitos se detectan al capturar
+///   y guardan REVISAR con motivo, sin bloquear.
 ///
 /// Un campo «presente» significa texto no vacío tras recortar espacios.
 /// Los valores se conservan tal cual llegan (sin normalizar/transformar),
@@ -85,7 +91,8 @@ abstract final class FormSavePlan {
   /// No hay confianza OCR en un registro ya guardado: todo campo presente es
   /// neutral, salvo teléfono/referente (punto naranja, por ser manuscritos)
   /// y los derivados de nacimiento (atenuados, no editables). Estado y
-  /// motivos se conservan tal cual vienen del registro.
+  /// motivos se conservan tal cual vienen del registro (salvo la
+  /// revalidación de CURP/teléfono al guardar, ver [applyToRecord]).
   static FormSaveDecision fromRecord(IdcRecord record) {
     final values = <String, String>{
       'nombre': record.nombre,
@@ -129,8 +136,10 @@ abstract final class FormSavePlan {
   /// origenCaptura e imagenReverso: la edición de texto no reescribe la
   /// identidad física del registro. `fechaNacimiento` y `estadoNacimiento`
   /// son derivados y no editables: se toman del registro base, nunca del
-  /// texto del formulario. Estado y motivos vienen del plan (LISTO conserva
-  /// LISTO; REVISAR conserva los motivos originales).
+  /// texto del formulario. Estado y motivos vienen del plan, con la
+  /// revalidación cerrada de CURP/teléfono al guardar ([_revalidateOnSave]):
+  /// una corrección retira el motivo y un valor inválido lo agrega
+  /// (LISTO→REVISAR), sin bloquear nunca el guardado.
   static IdcRecord applyToRecord(
     IdcRecord base,
     Map<String, String> editedValues,
@@ -147,6 +156,17 @@ abstract final class FormSavePlan {
     final derivedFecha = fecha != null && fecha.isDerived
         ? base.fechaNacimiento
         : _parseDateOr(text('fechaNacimiento', null), base.fechaNacimiento);
+
+    final editedCurp = nullableText('curp', base.curp);
+    final editedTelefono = nullableText('telefono', base.numeroTelefonico) ??
+        nullableText('numeroTelefonico', base.numeroTelefonico);
+    final (estado, motivos) = _revalidateOnSave(
+      plan.estado,
+      plan.motivosRevision,
+      editedCurp,
+      editedTelefono,
+    );
+
     return IdcRecord(
       id: base.id,
       jornadaId: base.jornadaId,
@@ -162,13 +182,12 @@ abstract final class FormSavePlan {
       status: base.status,
       vinculo: _vinculoFrom(plan, editedValues, base),
       origenCaptura: base.origenCaptura,
-      estado: plan.estado,
-      motivosRevision: plan.motivosRevision,
-      curp: nullableText('curp', base.curp),
+      estado: estado,
+      motivosRevision: motivos,
+      curp: editedCurp,
       claveElector: nullableText('claveElector', base.claveElector),
       sourceImageFilename: base.sourceImageFilename,
-      numeroTelefonico: nullableText('telefono', base.numeroTelefonico) ??
-          nullableText('numeroTelefonico', base.numeroTelefonico),
+      numeroTelefonico: editedTelefono,
       calle: nullableText('calle', base.calle),
       numeroDomicilio: nullableText('numeroDomicilio', base.numeroDomicilio),
       colonia: nullableText('colonia', base.colonia),
@@ -180,6 +199,52 @@ abstract final class FormSavePlan {
       imagenReverso: base.imagenReverso,
       zonaTelefono: base.zonaTelefono,
     );
+  }
+
+  static final RegExp _curpStructure =
+      RegExp(r'^[A-Z]{4}[0-9]{6}[A-Z]{6}[A-Z0-9][0-9]$');
+  static final RegExp _telefonoStructure = RegExp(r'^[0-9]{10}$');
+
+  /// Revalidación cerrada al guardar (spec del expediente §4): recalcula
+  /// solo CURP_INVALIDA y TELEFONO_INVALIDO sobre los valores ya editados,
+  /// con la misma regla del pipeline — estructura + dígito verificador
+  /// ([curpCheckDigitValid]) para la CURP y 10 dígitos para el teléfono.
+  /// Un campo vacío o ausente no invalida (no se inventan datos); los
+  /// demás motivos de captura se conservan intactos. Si el recálculo deja
+  /// la lista vacía, el registro pasa a LISTO; si agrega un motivo a un
+  /// LISTO, pasa a REVISAR. Nunca bloquea el guardado.
+  static (EstadoRegistro, List<MotivoRevision>) _revalidateOnSave(
+    EstadoRegistro estadoOriginal,
+    List<MotivoRevision> motivosOriginales,
+    String? curp,
+    String? telefono,
+  ) {
+    final motivos = motivosOriginales
+        .where((motivo) =>
+            motivo != MotivoRevision.curpInvalida &&
+            motivo != MotivoRevision.telefonoInvalido)
+        .toList();
+
+    final normalizedCurp = curp?.trim().toUpperCase();
+    if (normalizedCurp != null &&
+        normalizedCurp.isNotEmpty &&
+        (normalizedCurp.length != 18 ||
+            !_curpStructure.hasMatch(normalizedCurp) ||
+            !curpCheckDigitValid(normalizedCurp))) {
+      motivos.add(MotivoRevision.curpInvalida);
+    }
+
+    final normalizedTelefono = telefono?.trim();
+    if (normalizedTelefono != null &&
+        normalizedTelefono.isNotEmpty &&
+        !_telefonoStructure.hasMatch(normalizedTelefono)) {
+      motivos.add(MotivoRevision.telefonoInvalido);
+    }
+
+    if (motivos.isEmpty) {
+      return (EstadoRegistro.listo, const <MotivoRevision>[]);
+    }
+    return (EstadoRegistro.revisar, motivos);
   }
 
   static FormFieldDecision _decide({
@@ -287,8 +352,8 @@ class FormFieldDecision {
 
 /// Resultado del plan: decisiones por campo + estado/motivos conservados.
 ///
-/// LISTO conserva LISTO y REVISAR conserva los motivos originales: el
-/// plan nunca inventa ni quita códigos de revisión.
+/// LISTO conserva LISTO y REVISAR conserva los motivos originales —salvo
+/// CURP_INVALIDA/TELEFONO_INVALIDO al guardar—, sin inventar otros códigos.
 class FormSaveDecision {
   FormSaveDecision({
     required Map<String, FormFieldDecision> fields,

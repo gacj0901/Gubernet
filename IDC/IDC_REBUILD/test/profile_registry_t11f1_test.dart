@@ -115,11 +115,13 @@ void main() {
               reason: '$id debe tener sus enviados propios');
           expect(
             layout.profilePendingDirectory(id).path.replaceAll(r'\', '/'),
-            contains('profiles/$id/${StorageLayout.pendingName}'),
+            contains(
+                'profiles/${StorageLayout.internalIdForIdentifier(id)}/${StorageLayout.pendingName}'),
           );
           expect(
             layout.profileSentDirectory(id).path.replaceAll(r'\', '/'),
-            contains('profiles/$id/${StorageLayout.sentName}'),
+            contains(
+                'profiles/${StorageLayout.internalIdForIdentifier(id)}/${StorageLayout.sentName}'),
           );
         }
 
@@ -159,7 +161,10 @@ void main() {
         final children = await layout.profilesRoot.list().toList();
         expect(
           children.map((e) => e.path.split(Platform.pathSeparator).last),
-          containsAll(['espacio-local', 'usuario-gubernet']),
+          containsAll([
+            StorageLayout.internalIdForIdentifier('espacio-local'),
+            StorageLayout.internalIdForIdentifier('usuario-gubernet'),
+          ]),
         );
       },
     );

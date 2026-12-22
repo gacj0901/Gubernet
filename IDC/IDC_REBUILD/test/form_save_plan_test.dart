@@ -6,6 +6,8 @@ IdcRecord _record({
   EstadoRegistro estado = EstadoRegistro.listo,
   List<MotivoRevision> motivos = const <MotivoRevision>[],
   Vinculo vinculo = Vinculo.simpatizante,
+  String? curp = 'ABCD900517HDFXXXX9',
+  String? numeroTelefonico = '5512345678',
 }) {
   return IdcRecord(
     id: 'test-id',
@@ -22,9 +24,9 @@ IdcRecord _record({
     vinculo: vinculo,
     estado: estado,
     motivosRevision: motivos,
-    curp: 'ABCD900517HDFXXXXX',
+    curp: curp,
     claveElector: 'ABCDEFGHIJ1',
-    numeroTelefonico: '5512345678',
+    numeroTelefonico: numeroTelefonico,
     calle: 'Av. Siempre Viva',
     numeroDomicilio: '742',
     colonia: 'Centro',
@@ -42,7 +44,7 @@ void main() {
       final plan = FormSavePlan.fromDraft(
         values: const <String, String>{
           'nombre': 'Juan',
-          'curp': 'ABCD900517HDFXXXXX',
+          'curp': 'ABCD900517HDFXXXX9',
         },
         confidenceByField: const <String, double>{'nombre': 0.99},
         validationEstado: EstadoRegistro.listo,
@@ -253,6 +255,132 @@ void main() {
       );
       expect(edited.estado, EstadoRegistro.listo);
       expect(edited.motivosRevision, isEmpty);
+      edited.validate();
+    });
+
+    // Revalidación al guardar (spec del expediente §4): la misma regla
+    // del pipeline — dígito verificador de CURP y teléfono a 10 dígitos —
+    // sin bloquear el guardado.
+    test('corregir la CURP retira CURP_INVALIDA y pasa a LISTO', () {
+      final base = _record(
+        estado: EstadoRegistro.revisar,
+        motivos: const <MotivoRevision>[MotivoRevision.curpInvalida],
+        curp: 'GOMS900410HDFZRS05',
+      );
+      final plan = FormSavePlan.fromRecord(base);
+      final edited = FormSavePlan.applyToRecord(
+        base,
+        const <String, String>{'curp': 'GOMS900410HDFZRS04'},
+        plan,
+      );
+      expect(edited.curp, 'GOMS900410HDFZRS04');
+      expect(edited.estado, EstadoRegistro.listo);
+      expect(edited.motivosRevision, isEmpty);
+      edited.validate();
+    });
+
+    test('pegar una CURP con dígito erróneo agrega CURP_INVALIDA', () {
+      final base = _record(curp: 'WXYZ123456HDFYYYY7');
+      final plan = FormSavePlan.fromRecord(base);
+      final edited = FormSavePlan.applyToRecord(
+        base,
+        const <String, String>{'curp': 'GOMS900410HDFZRS05'},
+        plan,
+      );
+      expect(edited.estado, EstadoRegistro.revisar);
+      expect(
+        edited.motivosRevision,
+        <MotivoRevision>[MotivoRevision.curpInvalida],
+      );
+      edited.validate();
+    });
+
+    test('corregir el teléfono retira TELEFONO_INVALIDO', () {
+      final base = _record(
+        estado: EstadoRegistro.revisar,
+        motivos: const <MotivoRevision>[MotivoRevision.telefonoInvalido],
+        numeroTelefonico: '551234567',
+      );
+      final plan = FormSavePlan.fromRecord(base);
+      final edited = FormSavePlan.applyToRecord(
+        base,
+        const <String, String>{'telefono': '5512345678'},
+        plan,
+      );
+      expect(edited.numeroTelefonico, '5512345678');
+      expect(edited.estado, EstadoRegistro.listo);
+      expect(edited.motivosRevision, isEmpty);
+      edited.validate();
+    });
+
+    test('pegar un teléfono inválido agrega TELEFONO_INVALIDO sin bloquear',
+        () {
+      final base = _record();
+      final plan = FormSavePlan.fromRecord(base);
+      final edited = FormSavePlan.applyToRecord(
+        base,
+        const <String, String>{'telefono': '55123'},
+        plan,
+      );
+      expect(edited.numeroTelefonico, '55123');
+      expect(edited.estado, EstadoRegistro.revisar);
+      expect(
+        edited.motivosRevision,
+        <MotivoRevision>[MotivoRevision.telefonoInvalido],
+      );
+      edited.validate();
+    });
+
+    test('vaciar la CURP no invalida; teléfono vacío conserva base y motivo',
+        () {
+      final base = _record(
+        estado: EstadoRegistro.revisar,
+        motivos: const <MotivoRevision>[
+          MotivoRevision.curpInvalida,
+          MotivoRevision.telefonoInvalido,
+        ],
+        curp: 'GOMS900410HDFZRS05',
+        numeroTelefonico: '55123',
+      );
+      final plan = FormSavePlan.fromRecord(base);
+      final edited = FormSavePlan.applyToRecord(
+        base,
+        const <String, String>{'curp': '', 'telefono': ''},
+        plan,
+      );
+      expect(edited.curp, isNull);
+      // Contrato actual del formulario: un teléfono vacío cae al valor base
+      // (clave 'telefono' vacía ⇒ respaldo 'numeroTelefonico'); se conserva
+      // '55123' y su motivo, sin inventar un borrado que la UI no produce.
+      expect(edited.numeroTelefonico, '55123');
+      expect(edited.estado, EstadoRegistro.revisar);
+      expect(
+        edited.motivosRevision,
+        <MotivoRevision>[MotivoRevision.telefonoInvalido],
+      );
+      edited.validate();
+    });
+
+    test('otros motivos de captura se conservan intactos', () {
+      final base = _record(
+        estado: EstadoRegistro.revisar,
+        motivos: const <MotivoRevision>[
+          MotivoRevision.ocrBajaConfianza,
+          MotivoRevision.curpInvalida,
+        ],
+        curp: 'GOMS900410HDFZRS05',
+      );
+      final plan = FormSavePlan.fromRecord(base);
+      final edited = FormSavePlan.applyToRecord(
+        base,
+        const <String, String>{'curp': 'GOMS900410HDFZRS04'},
+        plan,
+      );
+      expect(edited.estado, EstadoRegistro.revisar);
+      expect(
+        edited.motivosRevision,
+        <MotivoRevision>[MotivoRevision.ocrBajaConfianza],
+      );
       edited.validate();
     });
   });

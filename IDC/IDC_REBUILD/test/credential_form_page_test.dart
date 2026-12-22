@@ -20,7 +20,7 @@ IdcRecord _record() {
     createdAt: DateTime(2026, 12, 20, 10),
     estado: EstadoRegistro.revisar,
     motivosRevision: const <MotivoRevision>[MotivoRevision.ocrBajaConfianza],
-    curp: 'ABCD900517HDFXXXXX',
+    curp: 'ABCD900517HDFXXXX9',
     claveElector: 'ABCDEFGHIJ1',
     numeroTelefonico: '5512345678',
     calle: 'Av. Siempre Viva',
@@ -49,7 +49,7 @@ void main() {
         'nombre': 'Juan',
         'paterno': 'Pérez',
         'materno': 'López',
-        'curp': 'ABCD900517HDFXXXXX',
+        'curp': 'ABCD900517HDFXXXX9',
         'fechaNacimiento': '1990-05-17',
         'estadoNacimiento': 'Ciudad de México',
         'calle': 'Av. Siempre Viva',
@@ -127,7 +127,9 @@ void main() {
     expect(find.byKey(const Key('attention-dot')), findsWidgets);
 
     // Editar y guardar: el callback recibe el registro con el texto nuevo,
-    // derivados intactos y motivos originales conservados.
+    // derivados intactos y motivos originales conservados (salvo la
+    // revalidación CURP/teléfono al guardar, spec §4; aquí la CURP del
+    // fixture trae dígito verificador válido, por eso no entra motivo).
     await tester.enterText(
       find.byKey(const Key('field-nombre')),
       'Juan Carlos',

@@ -98,7 +98,7 @@ void main() {
       const <String, String>{
         'nombre': 'Juan Carlos',
         'calle': 'Calle Editada',
-        'curp': 'WXYZ123456HDFYYYYY',
+        'curp': 'WXYZ123456HDFYYYY7',
         'vinculo': 'afiliado',
       },
       plan,
@@ -113,12 +113,14 @@ void main() {
     ) as Map<String, dynamic>;
     expect(json['nombre'], 'Juan Carlos');
     expect(json['calle'], 'Calle Editada');
-    expect(json['curp'], 'WXYZ123456HDFYYYYY');
+    expect(json['curp'], 'WXYZ123456HDFYYYY7');
     expect(json['vinculo'], 'afiliado');
 
     // Hashes/metadatos en BD: curp cambió ⇒ hash distinto; vínculo y
     // updated_at actualizados; status sigue pending. El estado persiste el
-    // del registro (createPending lo deja PENDIENTE; applyToRecord conserva).
+    // revalidado: createPending deja PENDIENTE y applyToRecord, al guardar
+    // la CURP corregida con dígito válido, retira CURP_INVALIDA (spec §4)
+    // ⇒ LISTO, a diferencia del estado de creación.
     final rowAfter = await database.rowById(created.id);
     expect(rowAfter, isNotNull);
     expect(rowAfter!['status'], 'pending');
@@ -126,7 +128,7 @@ void main() {
     expect(rowAfter['curp_hash'], isNot(curpHashBefore));
     expect(rowAfter['curp_hash'], isNotNull);
     expect(rowAfter['updated_at'], isNot(rowBefore['updated_at']));
-    expect(rowAfter['estado'], created.estado.code);
+    expect(rowAfter['estado'], EstadoRegistro.listo.code);
   });
 
   test('rollback: si la BD falla, el JSON previo se restaura', () async {

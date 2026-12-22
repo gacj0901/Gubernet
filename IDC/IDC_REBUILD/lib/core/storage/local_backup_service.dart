@@ -92,7 +92,12 @@ class LocalBackupService {
       throw StateError('La base local no está vacía; restauración cancelada.');
     }
     await layout.root.create(recursive: true);
-    for (final directory in [layout.pending, layout.sent]) {
+    final operationalDirs = <Directory>[
+      layout.pending,
+      layout.sent,
+      if (layout.hasActiveProfile) layout.images,
+    ];
+    for (final directory in operationalDirs) {
       if (await directory.exists() && await _hasEntries(directory)) {
         throw StateError(
             'El almacenamiento local no está vacío; restauración cancelada.');
@@ -182,7 +187,11 @@ class LocalBackupService {
     );
     final installed = <Directory>[];
     try {
-      for (final name in [StorageLayout.pendingName, StorageLayout.sentName]) {
+      for (final name in [
+        StorageLayout.pendingName,
+        StorageLayout.sentName,
+        if (layout.hasActiveProfile) StorageLayout.imagesName,
+      ]) {
         await Directory(p.join(stage.path, name)).create(recursive: true);
       }
       for (final entry in archivedFiles.entries) {
@@ -192,7 +201,11 @@ class LocalBackupService {
         await target.writeAsBytes(entry.value, flush: true);
       }
 
-      for (final name in [StorageLayout.pendingName, StorageLayout.sentName]) {
+      for (final name in [
+        StorageLayout.pendingName,
+        StorageLayout.sentName,
+        if (layout.hasActiveProfile) StorageLayout.imagesName,
+      ]) {
         final target = Directory(p.join(layout.root.path, name));
         if (await target.exists()) await target.delete(recursive: true);
         await Directory(p.join(stage.path, name)).rename(target.path);
@@ -206,6 +219,9 @@ class LocalBackupService {
         }
         await layout.pending.create(recursive: true);
         await layout.sent.create(recursive: true);
+        if (layout.hasActiveProfile) {
+          await layout.images.create(recursive: true);
+        }
       }
       rethrow;
     } finally {
@@ -222,7 +238,12 @@ class LocalBackupService {
 
   Future<Map<String, List<int>>> _readOperationalFiles() async {
     final files = <String, List<int>>{};
-    for (final directory in [layout.pending, layout.sent]) {
+    final operational = <Directory>[
+      layout.pending,
+      layout.sent,
+      if (layout.hasActiveProfile) layout.images,
+    ];
+    for (final directory in operational) {
       if (!await directory.exists()) continue;
       await for (final entity
           in directory.list(recursive: true, followLinks: false)) {
@@ -297,8 +318,10 @@ class LocalBackupService {
         normalized.startsWith('/') ||
         p.posix.normalize(normalized) != normalized ||
         segments.length < 2 ||
-        !{StorageLayout.pendingName, StorageLayout.sentName}
-            .contains(segments.first) ||
+        !(segments.first == StorageLayout.pendingName ||
+            segments.first == StorageLayout.sentName ||
+            (layout.hasActiveProfile &&
+                segments.first == StorageLayout.imagesName)) ||
         segments.any((segment) =>
             segment.isEmpty || segment == '.' || segment == '..')) {
       throw const FormatException('El respaldo contiene una ruta insegura.');

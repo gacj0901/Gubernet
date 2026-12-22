@@ -110,7 +110,7 @@ class FileStore {
           sourceImageFilename = '$id.png';
           copiedImage = await _copyAsPng(
             source,
-            '${layout.pending.path}/$sourceImageFilename',
+            '${layout.images.path}/$sourceImageFilename',
           );
         }
       }
@@ -432,7 +432,7 @@ class FileStore {
         File? imageSource;
         final imageName = record.sourceImageFilename;
         if (imageName != null) {
-          imageSource = File('${layout.pending.path}/$imageName');
+          imageSource = File('${layout.images.path}/$imageName');
           if (!await imageSource.exists()) {
             throw StateError('Falta el respaldo de imagen: $imageName');
           }
@@ -612,7 +612,7 @@ class FileStore {
     while (true) {
       final candidateStem = suffix == 1 ? stem : '$stem-$suffix';
       final candidate = File('${layout.pending.path}/$candidateStem.json');
-      final image = File('${layout.pending.path}/$candidateStem.png');
+      final image = File('${layout.images.path}/$candidateStem.png');
       if (!await candidate.exists() &&
           !await image.exists() &&
           !await database.containsId(candidateStem)) {
@@ -651,7 +651,10 @@ class FileStore {
     final candidate = p.normalize(p.absolute(path));
     final pending = p.normalize(layout.pending.absolute.path);
     final sent = p.normalize(layout.sent.absolute.path);
-    return p.isWithin(pending, candidate) || p.isWithin(sent, candidate);
+    final images = p.normalize(layout.images.absolute.path);
+    return p.isWithin(pending, candidate) ||
+        p.isWithin(sent, candidate) ||
+        p.isWithin(images, candidate);
   }
 
   Future<void> _markJsonDeleted(File file) async {
@@ -687,6 +690,10 @@ class FileStore {
     if (imageName is String) {
       final image = File('${file.parent.path}/$imageName');
       if (await image.exists()) await image.delete();
+      if (layout.hasActiveProfile) {
+        final profileImage = File('${layout.images.path}/$imageName');
+        if (await profileImage.exists()) await profileImage.delete();
+      }
     }
   }
 

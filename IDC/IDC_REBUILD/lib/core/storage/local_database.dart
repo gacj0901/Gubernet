@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../models/idc_record.dart';
@@ -18,6 +19,9 @@ class LocalDatabase {
     String? databasePath,
     DatabaseFactory? factory,
   }) async {
+    // Sin databasePath ni perfil activo se conserva la ruta historica
+    // (getDatabasesPath/idc.sqlite). Con perfil activo, main abre la
+    // base del perfil pasando su ruta explicita (base.sqlite).
     final path = databasePath ?? '${await getDatabasesPath()}/idc.sqlite';
     final database = await (factory ?? databaseFactory).openDatabase(
       path,
@@ -483,6 +487,68 @@ class LocalDatabase {
         throw StateError('SQLite no restauró la fila: $id');
       }
     });
+  }
+
+  /// T11f1: reescribe las rutas absolutas de las filas de una base
+  /// migrada o restaurada, mapeando cada ruta vieja a su equivalente
+  /// dentro de [newRoot] (mismos segmentos relativos desde [oldRoot]).
+  /// Devuelve cuantas filas cambiaron. Transaccional: si una ruta sale
+  /// de [oldRoot] o no aterriza dentro de [newRoot], no cambia nada.
+  Future<int> rewriteRecordPaths({
+    required String oldRoot,
+    required String newRoot,
+  }) async {
+    final normalizedOld = p.normalize(p.absolute(oldRoot));
+    final normalizedNew = p.normalize(p.absolute(newRoot));
+    var changed = 0;
+    await _database.transaction((txn) async {
+      final rows = await txn.query(
+        'records',
+        columns: const ['id', 'pending_path', 'sent_cut_path'],
+      );
+      for (final row in rows) {
+        final id = row['id'] as String;
+        final updates = <String, Object?>{};
+        for (final column in const ['pending_path', 'sent_cut_path']) {
+          final raw = row[column];
+          if (raw == null) continue;
+          if (raw is! String || raw.isEmpty) {
+            throw FormatException('Ruta inválida en la fila de $id.');
+          }
+          final absolute = p.isAbsolute(raw) ? raw : p.join(normalizedOld, raw);
+          final normalized = p.normalize(p.absolute(absolute));
+          if (!p.isWithin(normalizedOld, normalized)) {
+            throw StateError('La ruta de $id sale de la raíz anterior.');
+          }
+          final relative = p.relative(normalized, from: normalizedOld);
+          // Al migrar, las imágenes de pending/ pasan a imagenes/.
+          final segments = p.split(relative);
+          if (segments.length == 2 &&
+              segments[0] == '01_PENDIENTES' &&
+              segments[1].toLowerCase().endsWith('.png')) {
+            segments[0] = 'imagenes';
+          }
+          final mapped = p.normalize(p.joinAll([normalizedNew, ...segments]));
+          if (!p.isWithin(normalizedNew, mapped) && mapped != normalizedNew) {
+            throw StateError('La ruta de $id sale de la raíz nueva.');
+          }
+          if (mapped != raw) updates[column] = mapped;
+        }
+        if (updates.isNotEmpty) {
+          final touched = await txn.update(
+            'records',
+            updates,
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+          if (touched != 1) {
+            throw StateError('SQLite no reescribió la fila: $id');
+          }
+          changed++;
+        }
+      }
+    });
+    return changed;
   }
 
   Future<void> close() => _database.close();

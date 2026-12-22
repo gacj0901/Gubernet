@@ -8,9 +8,13 @@ import 'core/ocr/zone_field_parser.dart';
 import 'core/pipeline/capture_pipeline.dart';
 import 'core/storage/file_store.dart';
 import 'core/storage/local_database.dart';
+import 'core/storage/profile_registry.dart';
 import 'core/storage/storage_layout.dart';
 import 'core/sync/sync_service.dart';
 import 'features/capture/camera_capture_page.dart';
+import 'features/access/access_gate.dart';
+import 'features/access/access_screen.dart';
+import 'core/storage/profile_session.dart';
 import 'ui/idc_tokens.dart';
 import 'features/preview/preview_app.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -38,8 +42,24 @@ Future<void> main() async {
     return;
   }
   final layout = await StorageLayout.initialize();
+  final legacyDatabasePath = '${await getDatabasesPath()}/idc.sqlite';
+  // T11f1: sin perfil activo (primera vez) el comportamiento no cambia
+  // y los stores usan la raiz global con la base historica. Con perfil
+  // activo persistido, cada store trabaja dentro de su carpeta.
+  const registry = ProfileRegistry();
+  final activeLayout = await registry.activeLayout(layout);
+  if (activeLayout != null) {
+    final database = await LocalDatabase.open(
+      databasePath: activeLayout.databaseFile.path,
+    );
+    runApp(
+      IdcApp(FileStore(activeLayout, database), const ConfigStore()),
+    );
+    return;
+  }
   final database = await LocalDatabase.open();
-  runApp(IdcApp(FileStore(layout, database), const ConfigStore()));
+  runApp(IdcApp(FileStore(layout, database), const ConfigStore(),
+      globalLayout: layout, legacyDatabaseFile: File(legacyDatabasePath)));
 }
 
 class IdcApp extends StatelessWidget {
@@ -49,6 +69,8 @@ class IdcApp extends StatelessWidget {
     this.parserCampos = const ZoneOcrFieldParser(),
     this.leerOscuro,
     this.mostrarSplash = true,
+    this.globalLayout,
+    this.legacyDatabaseFile,
     super.key,
   });
 
@@ -61,15 +83,47 @@ class IdcApp extends StatelessWidget {
   final Future<bool> Function()? leerOscuro;
   final bool mostrarSplash;
 
+  /// Layout global para el gate de acceso (T11f2); nulo en pruebas
+  /// existentes = la home va directa, como antes.
+  final StorageLayout? globalLayout;
+  final File? legacyDatabaseFile;
+
   @override
   Widget build(BuildContext context) => IdcAppGate(
         leerOscuro: leerOscuro ?? IdcThemePill.leerOscuroGuardado,
         mostrarSplash: mostrarSplash,
-        home: (_) => CaptureStub(
-          store,
-          configStore,
-          parserCampos: parserCampos,
-        ),
+        home: (context) {
+          final layoutGlobal = globalLayout;
+          if (layoutGlobal == null) {
+            return CaptureStub(
+              store,
+              configStore,
+              parserCampos: parserCampos,
+            );
+          }
+          final session = ProfileSessionController(
+            globalLayout: layoutGlobal,
+            registry: const ProfileRegistry(),
+            opener: const ProfileStoreOpener(),
+            legacyDatabaseFile: legacyDatabaseFile,
+          );
+          return AccessGate(
+            session: session,
+            adoptExistingStore:
+                layoutGlobal.profileIdentifier == null ? null : store,
+            adoptLegacyStore:
+                layoutGlobal.profileIdentifier == null ? store : null,
+            home: (context) {
+              final scoped =
+                  SessionScope.maybeOf(context)?.controller.currentStore;
+              return CaptureStub(
+                scoped ?? store,
+                configStore,
+                parserCampos: parserCampos,
+              );
+            },
+          );
+        },
       );
 }
 
@@ -822,6 +876,18 @@ class _CaptureStubState extends State<CaptureStub> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (SessionScope.maybeOf(context) != null) ...[
+              ProfileIdentifierRow(
+                identifier: SessionScope.of(context)
+                        .controller
+                        .currentProfile
+                        ?.identifier ??
+                    '',
+                recordCount: 0,
+                onTap: () => openOptions(context),
+              ),
+              const SizedBox(height: 16),
+            ],
             const Text(
               'Datos guardados en este celular',
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),

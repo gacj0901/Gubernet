@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'idc_tokens.dart';
 
 /// Splash de arranque (T11a): composición seca de 180 ms sobre el chasis
-/// oscuro `#222A31`.
+/// oscuro de los tokens.
 
 /// Arranque de 2 segundos exactos, sin botones ni toque para saltar.
 ///

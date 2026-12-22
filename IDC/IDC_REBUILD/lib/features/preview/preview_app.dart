@@ -19,6 +19,9 @@ import '../../core/pipeline/luminance_margin_detector.dart';
 import '../../core/pipeline/perspective_rectifier.dart';
 import '../../core/storage/file_store.dart';
 import '../../ui/idc_tokens.dart';
+import '../access/access_gate.dart';
+import '../access/access_screen.dart';
+import '../../core/storage/profile_session.dart';
 import '../capture/digitalization_preview.dart';
 
 abstract interface class PreviewImagePicker {
@@ -85,6 +88,8 @@ class PreviewIdcApp extends StatelessWidget {
     required this.store,
     required this.syntheticImagePath,
     required this.syncConfigured,
+    this.sessionController,
+    this.onSessionChanged,
     this.imagePicker = const FileSelectorPreviewImagePicker(),
     this.ports = const <SentAckIndex>[],
     this.excelBackupDirectory,
@@ -120,24 +125,42 @@ class PreviewIdcApp extends StatelessWidget {
   final Future<bool> Function()? leerOscuro;
   final bool mostrarSplash;
 
+  /// Sesión de perfil (T11f2, preview): con controlador, el lote muestra
+  /// el identificador discreto que abre Opciones. Nulo = sin cambios.
+  final ProfileSessionController? sessionController;
+  final Future<void> Function()? onSessionChanged;
+
   @override
   Widget build(BuildContext context) => IdcAppGate(
         leerOscuro: leerOscuro ?? IdcThemePill.leerOscuroGuardado,
         mostrarSplash: mostrarSplash,
-        home: (_) => _PreviewHomePage(
-          store: store,
-          syntheticImagePath: syntheticImagePath,
-          syncConfigured: syncConfigured,
-          imagePicker: imagePicker,
-          ports: ports,
-          excelBackupDirectory: excelBackupDirectory,
-          ocrEngine: ocrEngine,
-        ),
+        home: (context) {
+          final Widget homePage = _PreviewHomePage(
+            sessionController: sessionController,
+            onSessionChanged: onSessionChanged,
+            store: store,
+            syntheticImagePath: syntheticImagePath,
+            syncConfigured: syncConfigured,
+            imagePicker: imagePicker,
+            ports: ports,
+            excelBackupDirectory: excelBackupDirectory,
+            ocrEngine: ocrEngine,
+          );
+          final controller = sessionController;
+          if (controller == null) return homePage;
+          return SessionScope(
+            controller: controller,
+            onSessionChanged: onSessionChanged ?? () async {},
+            child: homePage,
+          );
+        },
       );
 }
 
 class _PreviewHomePage extends StatefulWidget {
   const _PreviewHomePage({
+    this.sessionController,
+    this.onSessionChanged,
     required this.store,
     required this.syntheticImagePath,
     required this.syncConfigured,
@@ -148,6 +171,8 @@ class _PreviewHomePage extends StatefulWidget {
   });
 
   final FileStore store;
+  final ProfileSessionController? sessionController;
+  final Future<void> Function()? onSessionChanged;
   final String syntheticImagePath;
   final bool syncConfigured;
   final PreviewImagePicker imagePicker;
@@ -197,12 +222,18 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
   String? _excelError;
 
   /// Destino del respaldo: un archivo por puerto en el teléfono.
+  /// T11f1: sin perfil activo conserva el destino histórico (fuera de la
+  /// raíz operativa); con perfil activo el layout apunta a `respaldos/`
+  /// dentro de la carpeta del perfil. Un directorio inyectado manda.
   File _excelDestination(SentAckIndex? port) {
-    final directory =
-        widget.excelBackupDirectory ?? widget.store.layout.root.parent;
-    final name =
-        port == null ? 'respaldo_local.xlsx' : 'respaldo_${port.portId}.xlsx';
-    return File('${directory.path}/$name');
+    final layout = widget.store.layout;
+    final injected = widget.excelBackupDirectory;
+    if (injected != null) {
+      final name =
+          port == null ? 'respaldo_local.xlsx' : 'respaldo_${port.portId}.xlsx';
+      return File('${injected.path}/$name');
+    }
+    return layout.excelBackupFile(port?.portId);
   }
 
   /// Regenera el respaldo completo desde el lote, atómicamente, contra
@@ -215,7 +246,7 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
       await BatchExcelBackupWriter.writeTo(
         rows: BatchExcelRows.fromEntries(entries, port: port),
         destination: _excelDestination(port),
-        protectedRoot: widget.store.layout.root,
+        protectedRoot: widget.store.layout.excelProtectedRoot,
       );
       if (mounted) setState(() => _excelError = null);
       return true;
@@ -783,6 +814,16 @@ class _PreviewHomePageState extends State<_PreviewHomePage> {
               children: [
                 const _PreviewStatusBanner(),
                 const SizedBox(height: 16),
+                if (widget.sessionController != null &&
+                    widget.sessionController!.currentProfile != null) ...[
+                  ProfileIdentifierRow(
+                    identifier:
+                        widget.sessionController!.currentProfile!.identifier,
+                    recordCount: entries.length,
+                    onTap: () => openOptions(context),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Text('Lote temporal · ${entries.length} registro(s)',
                     style: home.textTheme.titleLarge),
                 const SizedBox(height: 8),
