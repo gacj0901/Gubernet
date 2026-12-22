@@ -3,12 +3,16 @@
      con mascara circular, sin la composicion Flutter completa (logos y texto).
      Se deja el fondo exacto #222A31 (sin salto al pasar a Flutter) y el icono
      centrado en el mismo tamano visual; el resto entra con el primer frame.
-     Limite declarado: Android 12+ impide la composicion completa. -->
+     Limite declarado: Android 12+ impide la composicion completa.
+     Nota de enlace: Theme.SplashScreen y postSplashScreenTheme no son simbolos
+     publicos enlazables (AAPT2 los rechaza); se usa el padre del tema base con
+     los atributos splash publicos android:windowSplashScreen* y
+     android:splashScreenTheme, que si resuelven contra compileSdk 36. -->
 <resources>
-    <style name="LaunchTheme" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">#FF222A31</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_icon</item>
-        <item name="postSplashScreenTheme">@style/LaunchTheme.Base</item>
+    <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowSplashScreenBackground">#FF222A31</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_icon</item>
+        <item name="android:splashScreenTheme">@style/LaunchTheme.Base</item>
     </style>
     <!-- Tema tras el splash del sistema: mismo fondo que el drawable pre-API31
          para que no haya salto de fondo al pasar a Flutter. -->

@@ -3,6 +3,8 @@
      centrado 180dp. La composicion Flutter (idc_splash.dart) entra sobre el
      mismo fondo sin salto; ver limite Android 12+ en values-v31/themes.xml. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="#FF222A31" />
+    <item>
+        <color android:color="#FF222A31" />
+    </item>
     <item android:drawable="@drawable/ic_splash_icon" android:gravity="center" />
 </layer-list>
